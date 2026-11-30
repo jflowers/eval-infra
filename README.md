@@ -1,0 +1,173 @@
+# eval-infra
+
+Evals for [OpenCode](https://opencode.ai) agents and commands. eval-infra runs
+your commands against fixed tasks in headless OpenCode sessions, records what
+each run cost in tokens and dollars, scores the output with an LLM judge, and
+fails the build when a change makes either one worse than your baseline.
+
+It's part of [Unbound Force](https://unboundforce.dev), which uses it to check
+that changes to its agents and commands don't quietly cost more or do worse.
+
+## How it works
+
+For each fixture, the driver (`driver/`, TypeScript on [bun](https://bun.sh)):
+
+1. Starts an OpenCode server and runs the fixture's command with its prompt.
+2. Answers the command's questions, from built-in patterns plus the fixture's
+   own `answers.yaml`.
+3. Records tokens (input, output, reasoning, cache), cost, turns, tool calls
+   and duration in `runs.db`, a SQLite file.
+4. Scores the output against the fixture's `rubric.md` with an LLM judge, and
+   checks any deterministic assertions in `assertions.yaml`.
+5. Compares each run with `baseline.json` and writes `eval-summary.md`.
+
+The run exits non-zero if cost or quality regresses past its threshold, an
+assertion fails, or a fixture doesn't finish.
+
+## Add evals to your repository
+
+### 1. Write a fixture
+
+```
+.eval/
+├── baseline.json        # {} at first
+└── fixtures/
+    └── my-command/
+        ├── task.yaml        # what to run
+        ├── prompt.md        # the command's input
+        ├── rubric.md        # optional: how the judge scores the output
+        ├── answers.yaml     # optional: replies to the command's questions
+        └── assertions.yaml  # optional: deterministic checks
+```
+
+`task.yaml`:
+
+```yaml
+task_id: my-command-basic
+task_version: "1"
+description: "Basic test of my-command"
+exec_mode: interactive
+command: my-command
+timeout_seconds: 900
+```
+
+`rubric.md` sets weighted criteria and a pass threshold:
+
+```markdown
+---
+rubric_version: "1"
+pass_threshold: 0.50
+weights:
+  completeness: 0.50
+  correctness: 0.50
+---
+
+## completeness
+
+Does the output answer the question?
+
+## correctness
+
+Is the answer accurate?
+```
+
+[`.eval/fixtures/driver-smoke`](.eval/fixtures/driver-smoke) is a complete
+example.
+
+### 2. Call the reusable workflow
+
+```yaml
+# .github/workflows/eval.yml
+name: Eval
+on:
+  pull_request:
+    branches: [main]
+    paths: [".opencode/**", ".eval/**"]
+
+permissions: {}
+
+jobs:
+  eval:
+    uses: unbound-force/eval-infra/.github/workflows/reusable_opencode_eval.yml@main
+    permissions:
+      contents: read
+      id-token: write # Google Cloud sign-in
+      pull-requests: write # the results comment
+    secrets:
+      gcp_project_id: ${{ secrets.GCP_PROJECT_ID }}
+      gcp_workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+    with:
+      fixture-path: .eval/fixtures
+      baseline-path: .eval/baseline.json
+```
+
+The workflow posts the summary as a comment on the pull request, uploads
+`runs.db` and the summary as the `eval-results` artifact, and returns `status`,
+`composite-score`, `total-cost` and `total-tokens` as outputs.
+
+| Input              | Default                                           | What it sets                                                        |
+| ------------------ | ------------------------------------------------- | ------------------------------------------------------------------- |
+| `fixture-path`     | (required)                                        | Fixture directory, relative to your repository.                     |
+| `baseline-path`    | none                                              | `baseline.json` to compare against.                                 |
+| `model`            | `google-vertex-anthropic/claude-opus-4-6@default` | Model the sessions run on.                                          |
+| `profile`          | `baseline`                                        | Config profile from [`profiles/`](profiles).                        |
+| `opencode-version` | `1.18.11`                                         | OpenCode version. Keep it at the driver's SDK version (`bun.lock`). |
+| `timeout-minutes`  | `60`                                              | Job timeout.                                                        |
+
+The models run on Vertex AI, so the workflow signs in to Google Cloud with
+Workload Identity Federation. Set the `GCP_PROJECT_ID` and
+`GCP_WORKLOAD_IDENTITY_PROVIDER` secrets in your repository.
+
+### 3. Record a baseline
+
+Merge with an empty `baseline.json` (`{}`), then run the driver with
+`--export-baseline` (below) and commit the `baseline.json` it writes. Later
+pull requests are compared against it.
+
+## Run it locally
+
+You need bun, the OpenCode CLI at the driver's SDK version, and access to the
+model you run (for Vertex AI, `gcloud auth application-default login`).
+
+```bash
+npm install -g opencode-ai@1.18.11
+cd driver
+bun install
+bun run-eval.ts --fixtures ../.eval/fixtures --output ../eval-out
+```
+
+The results land in `eval-out/runs.db` and `eval-out/eval-summary.md`.
+
+| Option                                | What it does                                                                    |
+| ------------------------------------- | ------------------------------------------------------------------------------- |
+| `--fixtures <dir>`                    | Fixture directory (default `.eval/fixtures`).                                   |
+| `--only <regex>`                      | Run only the fixtures whose directory name matches.                             |
+| `--baseline <file>`                   | Compare with this `baseline.json`; exit non-zero on a regression.               |
+| `--epsilon <n>`                       | Cost regression threshold (default `0.10`, 10%).                                |
+| `--tolerance <n>`                     | Quality score regression threshold (default `0.05`).                            |
+| `--export-baseline`                   | Also write `baseline.json` to the output directory.                             |
+| `--model <id>`                        | Model to run on.                                                                |
+| `--profile <name>`                    | Config profile from `profiles/` (default `baseline`).                           |
+| `--profiles <a,b>`                    | Run every fixture under each profile, to compare them.                          |
+| `--agent <name>`                      | Agent to run the commands as.                                                   |
+| `--answerer plugin`                   | Let a plugin inside OpenCode answer questions, not the scripted answers.        |
+| `--require-tools <a,b>`               | Fail unless the server offers these tools.                                      |
+| `--timeout <s>`                       | Override every fixture's timeout.                                               |
+| `--output <dir>`                      | Where `runs.db` and the summary go (default `eval-out`).                        |
+| `--dry-run`                           | List the fixtures and estimate their cost from past runs, without running them. |
+| `--repo`, `--git-sha`, `--git-branch` | Run metadata; CI sets these.                                                    |
+
+## Develop
+
+```bash
+cd driver
+bun install
+bun test
+bun run typecheck
+```
+
+The [Self Test](.github/workflows/ci_self_test.yml) workflow runs the
+`driver-smoke` fixture through the reusable workflow on every pull request,
+on every push to `main`, and weekly to catch drift in model behavior.
+
+The design is in [`specs/001-eval-infra-tooling`](specs/001-eval-infra-tooling).
