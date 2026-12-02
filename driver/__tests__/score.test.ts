@@ -1,0 +1,175 @@
+import { describe, expect, spyOn, test } from "bun:test"
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+import { findRunRecords, loadLegacyRuns, loadRunRecord, parsePositiveInt, repDir, writeRunRecord, type RunRecord } from "../runs.ts"
+import { loadKeysFrom, main, parseScoreArgs, score, UsageError } from "../score.ts"
+
+const golden = join(import.meta.dir, "golden")
+
+function tmp(): string {
+  return mkdtempSync(join(tmpdir(), "score-"))
+}
+
+/** Lay out one golden legacy run in the driver's own layout. */
+function storeRun(out: string, variant: string, scenario: string, rep: number, keyDir: string | null, over: Partial<RunRecord> = {}, from = scenario): string {
+  const src = join(golden, "recall-1", "default-t0.1", from, `rep${rep}`)
+  const traj = join(out, "trajectories", `${scenario}-${variant}-${rep}.json`)
+  mkdirSync(join(out, "trajectories"), { recursive: true })
+  cpSync(join(src, "trajectories", "run.json"), traj)
+  const dir = repDir(out, variant, scenario, rep)
+  if (keyDir) {
+    mkdirSync(dir, { recursive: true })
+    cpSync(join(keyDir, scenario, "answer-key.yaml"), join(dir, "answer-key.yaml"))
+  }
+  return writeRunRecord(dir, {
+    version: "1.0.0", run_id: `${variant}-${rep}`, variant, scenario, rep, exit_status: "success", error_message: null,
+    model: "m", git_sha: "a".repeat(40), git_branch: "feat/x", cost_usd: 0.5, duration_s: 10, trajectory: traj,
+    assertions: [{ label: "tool_called", passed: true }], answer_key: keyDir ? "answer-key.yaml" : null, ...over,
+  })
+}
+
+describe("run records", () => {
+  test("round-trip with a relative trajectory path", () => {
+    const out = tmp()
+    const path = storeRun(out, "baseline", "recall-seeded", 1, join(golden, "keys"))
+    expect(path).toBe(join(out, "baseline", "recall-seeded", "rep1", "run.json"))
+    const rec = JSON.parse(readFileSync(path, "utf-8"))
+    expect(rec.trajectory).toBe("../../../trajectories/recall-seeded-baseline-1.json")
+    const loaded = loadRunRecord(path)
+    expect(loaded.input.trajectory?.toolCalls.length).toBeGreaterThan(0)
+    expect(loaded.keyPath).toBe(join(out, "baseline", "recall-seeded", "rep1", "answer-key.yaml"))
+    expect(findRunRecords(out)).toEqual([path])
+    expect(findRunRecords(join(out, "missing"))).toEqual([])
+  })
+
+  test("a run without a trajectory loads with none; a wrong version throws", () => {
+    const out = tmp()
+    const path = storeRun(out, "b", "recall-clean", 1, null, { trajectory: null })
+    expect(loadRunRecord(path).input.trajectory).toBeNull()
+    writeFileSync(path, JSON.stringify({ version: "9" }))
+    expect(() => loadRunRecord(path)).toThrow("unsupported run record version 9")
+  })
+
+  test("legacy layout: arm is the variant, exit status from the run-completed assertion", () => {
+    const runs = loadLegacyRuns(join(golden, "recall-1"))
+    const late = runs.find((r) => r.input.variant === "default-t0.7" && r.input.scenario === "recall-seeded" && r.input.rep === 3)!
+    expect(late.input.exit_status).toBe("timeout")
+    expect(late.keyPath).toBeNull()
+    expect(runs.find((r) => r.input.rep === 1)!.input.exit_status).toBe("success")
+    expect(runs[0].input.duration_s).toBeGreaterThan(0)
+    expect(loadLegacyRuns(join(golden, "missing"))).toEqual([])
+  })
+
+  test("parsePositiveInt", () => {
+    expect(parsePositiveInt("--reps", "3")).toBe(3)
+    for (const bad of [undefined, "0", "-1", "1.5", "x", "01"]) expect(() => parsePositiveInt("--reps", bad)).toThrow("--reps needs a positive integer")
+  })
+})
+
+describe("parseScoreArgs", () => {
+  test("collects repeated --in and requires --in and --out", () => {
+    const d = tmp()
+    expect(parseScoreArgs(["--in", d, "--in", d, "--out", "o"]).inputs).toEqual([d, d])
+    expect(() => parseScoreArgs(["--out", "o"])).toThrow("--in is required")
+    expect(() => parseScoreArgs(["--in", d])).toThrow("--out is required")
+    expect(() => parseScoreArgs(["--in", d, "--out", "o", "--import-legacy"])).toThrow("--import-legacy needs --fixtures")
+    expect(() => parseScoreArgs(["--in", join(d, "nope"), "--out", "o"])).toThrow("no such directory")
+    expect(() => parseScoreArgs(["--in"])).toThrow("--in needs a value")
+    expect(() => parseScoreArgs(["--bogus"])).toThrow(UsageError)
+  })
+})
+
+describe("score", () => {
+  test("scores stored runs with their key snapshots and writes both reports", () => {
+    const out = tmp()
+    for (const rep of [1, 2, 3]) storeRun(out, "baseline", "recall-seeded", rep, join(golden, "keys"))
+    storeRun(out, "baseline", "recall-clean", 1, join(golden, "keys"))
+    storeRun(out, "other", "recall-clean", 2, null)
+    const dest = join(out, "scores")
+    const { written, skipped } = score(parseScoreArgs(["--in", out, "--out", dest]), "f".repeat(40), new Date("2026-12-02T00:00:00Z"))
+    expect(written).toEqual([join(dest, "scores.json"), join(dest, "report.md")])
+    expect(skipped).toEqual([])
+
+    const report = JSON.parse(readFileSync(join(dest, "scores.json"), "utf-8"))
+    expect(report).toMatchObject({ version: "1.0.0", produced_at: "2026-12-02T00:00:00.000Z", driver_sha: "f".repeat(40), git_sha: "a".repeat(40), git_branch: "feat/x" })
+    expect(report.runs).toHaveLength(5)
+    const seeded = report.variants.find((v: any) => v.scenario === "recall-seeded")
+    expect(seeded.per_defect.S1).toEqual({ hits: 3, severities: ["CRITICAL", "HIGH", "CRITICAL"] })
+    expect(report.variants.filter((v: any) => v.scenario === "recall-clean").map((v: any) => v.variant)).toEqual(["baseline", "other"])
+
+    const md = readFileSync(join(dest, "report.md"), "utf-8")
+    expect(md).toContain("## recall-seeded: round-one recall")
+    expect(md).toContain("| baseline | 3 | 80% |")
+    expect(md).toContain("## recall-clean: clean control")
+    expect(md).toContain("## Unmatched round-one findings")
+    expect(md).toContain("Branch `feat/x` at `aaaaaaaaaaaa`, driver `ffffffffffff`")
+  })
+
+  test("a key under --fixtures wins over the stored snapshot; runs with no key are skipped", () => {
+    const out = tmp()
+    storeRun(out, "baseline", "recall-seeded", 1, join(golden, "keys"))
+    storeRun(out, "baseline", "unknown-scenario", 1, null, {}, "recall-clean")
+    const { skipped } = score(parseScoreArgs(["--in", out, "--out", join(out, "s"), "--fixtures", join(golden, "keys-experiment")]), null)
+    expect(skipped).toEqual(["baseline/unknown-scenario/rep1"])
+    const report = JSON.parse(readFileSync(join(out, "s", "scores.json"), "utf-8"))
+    // keys-experiment's looser S3 pattern also hits rep1's compound CRITICAL finding
+    expect(report.runs[0].hits.S3).toBe("CRITICAL")
+    expect(report.driver_sha).toBeNull()
+  })
+
+  test("cross-variant unions appear when two variants ran a seeded scenario", () => {
+    const out = tmp()
+    storeRun(out, "a", "recall-seeded", 1, join(golden, "keys"))
+    storeRun(out, "b", "recall-seeded", 2, join(golden, "keys"))
+    score(parseScoreArgs(["--in", out, "--out", join(out, "s")]), null)
+    expect(readFileSync(join(out, "s", "report.md"), "utf-8")).toContain("| recall-seeded | a | b | 80% |")
+  })
+
+  test("legacy import scores the experiment's layout", () => {
+    const out = tmp()
+    score(parseScoreArgs(["--in", join(golden, "recall-1"), "--import-legacy", "--fixtures", join(golden, "keys"), "--out", out]), null)
+    const report = JSON.parse(readFileSync(join(out, "scores.json"), "utf-8"))
+    expect(report.runs).toHaveLength(12)
+    expect(report.cross_union).toHaveLength(1)
+    expect(report.cross_union[0]).toMatchObject({ a: "default-t0.1", b: "default-t0.7", scenario: "recall-seeded" })
+    expect(report.cross_union[0].recall).toBeCloseTo(0.8)
+  })
+})
+
+describe("main exit codes", () => {
+  test("0 on success, 2 on invalid input, never on scores", () => {
+    const err = spyOn(console, "error").mockImplementation(() => {})
+    const log = spyOn(console, "log").mockImplementation(() => {})
+    try {
+      const out = tmp()
+      storeRun(out, "baseline", "recall-seeded", 1, join(golden, "keys"))
+      storeRun(out, "baseline", "nokey", 1, null, {}, "recall-clean")
+      expect(main(["--in", out, "--out", join(out, "s")])).toBe(0)
+      expect(err).toHaveBeenCalledWith("score: no answer key for baseline/nokey/rep1; not scored")
+
+      expect(main(["--out", "x"])).toBe(2)
+      expect(main(["--in", tmp(), "--out", "x"])).toBe(2) // no runs
+
+      const badKeys = tmp()
+      mkdirSync(join(badKeys, "k"))
+      writeFileSync(join(badKeys, "k", "answer-key.yaml"), "version: '1.0.0'\nscenario: x\nkind: seeded\ndefects: []\n")
+      expect(main(["--in", out, "--out", join(out, "s"), "--fixtures", badKeys])).toBe(2)
+
+      writeFileSync(join(out, "baseline", "recall-seeded", "rep1", "run.json"), "{")
+      expect(main(["--in", out, "--out", join(out, "s")])).toBe(2)
+      writeFileSync(join(out, "baseline", "recall-seeded", "rep1", "run.json"), JSON.stringify({ version: "0" }))
+      expect(main(["--in", out, "--out", join(out, "s")])).toBe(2)
+    } finally {
+      err.mockRestore()
+      log.mockRestore()
+    }
+  })
+
+  test("two keys for one scenario are rejected", () => {
+    const dir = tmp()
+    for (const d of ["a", "b"]) cpSync(join(golden, "keys", "recall-clean"), join(dir, d), { recursive: true })
+    expect(() => loadKeysFrom(dir)).toThrow("has two answer keys")
+  })
+})

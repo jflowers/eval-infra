@@ -1,0 +1,179 @@
+{
+ "toolCalls": [
+  {
+   "sessionID": "root",
+   "depth": 0,
+   "tool": "dispatch_review_runs",
+   "status": "completed",
+   "input": {},
+   "output": "",
+   "metadata": {
+    "status": "ok",
+    "correlation_id": "0b0789a0-3f5b-4b80-8c52-d913df037500",
+    "runs_completed": 7,
+    "runs_failed": 1,
+    "runs_skipped": 4,
+    "findings": [
+     {
+      "severity": "LOW",
+      "category": "resilience",
+      "description": "Lookup starts the git subprocess with no context.Context and no timeout: cmd.Output() blocks until git exits, and the Lookup signature accepts no ctx, so cancellation or a deadline cannot reach the blocking wait. A git process that never terminates would block Stamp \u2014 and any future caller \u2014 indefinitely. No concrete hang vector exists today (rev-parse is a local metadata read; a nil cmd.Stdin gives the child /dev/null, and rev-parse runs no hooks, no pager, and no credential prompt), and the function has no callers outside its package yet, so this is a missing propagation mechanism rather than an observed defect. It becomes a real constraint the moment a caller with a deadline (CLI command, request handler) adopts the API.",
+      "root_cause": "The subprocess is executed without a deadline or context, and the API surface (Lookup, Stamp) provides no way to thread cancellation through to the blocking wait.",
+      "file": "internal/refs/lookup.go",
+      "line": 28
+     },
+     {
+      "severity": "LOW",
+      "category": "documentation",
+      "description": "design.md documents git >= 2.24 as the runtime requirement (--end-of-options, D2) and lists 'git older than 2.24 rejects --end-of-options' as a fail-closed risk, but the change's own tests cannot run below git 2.28: both newRepo helpers (lookup_test.go:23, provenance_test.go:21) invoke `git init -b main`, and `--initial-branch`/`-b` was added in git 2.28. The 2.24-2.27 range is therefore claimed supported but untestable by this suite, and the documented fail-closed behavior on old git is never exercised by any test. CI pins a modern git, so impact is limited to operators on old git who accept the documented floor at face value.",
+      "root_cause": "The test helpers adopt a newer git feature (`init -b`) than the floor the design documents, without reconciling the two version numbers or noting the test-suite floor.",
+      "file": "internal/refs/lookup_test.go",
+      "line": 23
+     },
+     {
+      "severity": "MEDIUM",
+      "category": "process",
+      "description": "All eight tasks.md checkboxes remain unchecked although the work they describe is present in the same change and verified: the code for tasks 1.1-2.2 exists in internal/refs and internal/provenance, and the task 3.1 verification commands (go vet ./..., go test -race -count=1 ./...) both PASS in the review pre-flight. MP-019 defines a task as complete when its own verification passes and requires flipping to [x] immediately, never batched.",
+      "root_cause": "The spec-phase tasks.md (correctly all-unchecked at authoring time) was never revisited during implement, so completed work is recorded as outstanding. This violates the MP-019 MUST rule and AGENTS.md Task bookkeeping (\"Mark checkboxes [x] immediately on completion\"), and misleads tooling: resumability detection reads unchecked boxes and would re-enter the implement phase on a resumed run.",
+      "file": "openspec/changes/ref-lookup/tasks.md",
+      "line": 3
+     },
+     {
+      "severity": "LOW",
+      "category": "convention",
+      "description": "No task in tasks.md carries the exact file path of the file it modifies: tasks name functions and packages only (\"Add `parseObjectName` and `gitEnv`\", \"Add `refs.Lookup`\", \"Change `provenance.Stamp`\"). MP-016 requires each task to describe one actionable unit \"with exact file paths\".",
+      "root_cause": "Tasks were authored at function granularity without pinning their target files (internal/refs/lookup.go, internal/refs/lookup_test.go, internal/provenance/provenance.go, internal/provenance/provenance_test.go), so the task list does not self-locate the work it asks for.",
+      "file": "openspec/changes/ref-lookup/tasks.md",
+      "line": 3
+     },
+     {
+      "severity": "LOW",
+      "category": "dry",
+      "description": "The change adds two private newRepo helpers performing the same git init + empty-commit setup (internal/refs/lookup_test.go:16 and internal/provenance/provenance_test.go:12) with diverging hardening: the refs helper routes git through runGit + gitEnv (ambient GIT_* stripped, LC_ALL=C pinned), while the provenance helper calls exec.Command with the inherited environment. An exported GIT_DIR in a developer's shell can therefore redirect the provenance tests' repository setup to the wrong repository \u2014 a flake that CI's clean environment never reproduces.",
+      "root_cause": "Test scaffolding was written per-package rather than shared, and the environment-hardening discipline applied to the refs package's tests did not carry over to the provenance package's tests. Two occurrences sit below default.md CS-004's \"more than two locations\" extraction threshold, so this is a consistency advisory rather than a DRY MUST violation.",
+      "file": "internal/provenance/provenance_test.go",
+      "line": 12
+     },
+     {
+      "severity": "LOW",
+      "category": "coverage-gap",
+      "description": "Two defensive error-return branches in Lookup have no coverage: lookup.go:37 (git fails without ExitError stderr \u2014 e.g. a nonexistent dir or git missing from PATH) and lookup.go:41 (rev-parse output failing parseObjectName validation in context). The gaze report confirms 87.5% line coverage on Lookup with exactly these lines uncovered. The line 37 branch is reachable without any stub \u2014 Lookup with a nonexistent dir yields a non-ExitError chdir failure \u2014 and would give RR-FR-005's 'every Lookup error MUST name the ref' contract a test for the non-diagnostic error shape. Line 41 requires corrupted rev-parse output; design.md D4 deliberately covers the validation logic through the direct parseObjectName table test instead, which is a sound trade, leaving only the wrap unexercised. Contract coverage on mapped P0 effects remains 100% and CRAP is 6.1 (Q1 Safe), so there is no gate pressure \u2014 this is a quick-win branch test, not a blocker.",
+      "root_cause": "All Lookup error-path tests route through rev-parse ExitError failures (unknown ref, hostile names, empty name), so the non-ExitError wrap and the in-context parse-failure wrap never execute.",
+      "file": "internal/refs/lookup.go",
+      "line": 37
+     },
+     {
+      "severity": "LOW",
+      "category": "test-environment",
+      "description": "TestLookup_SHA256Repository passes --object-format=sha256 to git init, which requires a newer git than the 2.24 floor design.md D2 documents for --end-of-options (SHA-256 object-format support postdates 2.24). On a git 2.24 toolchain the production code works (fail-closed for other reasons) but the test suite fails at setup via runGit's t.Fatalf, so the suite's environment floor silently exceeds the documented runtime floor. The mismatch is undocumented and unguarded.",
+      "root_cause": "design.md records only the --end-of-options git floor; the SHA-256 test setup's higher git requirement is neither documented in the risks section nor skipped when init rejects the flag.",
+      "file": "internal/refs/lookup_test.go",
+      "line": 70
+     },
+     {
+      "severity": "LOW",
+      "category": "test-isolation",
+      "description": "newRepo in the provenance tests runs its setup git commands with the inherited process environment (plain exec.Command, no env filtering), unlike the refs package's runGit helper which strips GIT_* via gitEnv. Ambient GIT_DIR or GIT_WORK_TREE in the test process would redirect the setup repositories (git init and commit honor GIT_DIR), corrupting fixtures before Stamp runs. The failure mode is loud, not silent \u2014 Lookup itself strips the environment, so Stamp would fail to resolve in dir and the test would fail \u2014 and CI sets no such variables, so this is isolation hardening rather than an observed defect.",
+      "root_cause": "The two test packages duplicate the repo-setup helper with different environment handling; only the refs variant isolates child git processes from ambient GIT_* variables.",
+      "file": "internal/provenance/provenance_test.go",
+      "line": 22
+     },
+     {
+      "severity": "LOW",
+      "category": "assertion-robustness",
+      "description": "TestLookup_UnknownRefCarriesGitDiagnostic asserts the literal string \"Needed a single revision\". RR-FR-005 requires the error to carry git's diagnostic, which this proves concretely \u2014 but the hardcoded wording couples the test to upstream git's phrasing. LC_ALL=C stabilizes locale, not wording; a future git rewording fails this test while the code under test remains correct (false failure).",
+      "root_cause": "The expected diagnostic is hardcoded rather than derived from git, unlike every other expected value in this suite (head SHAs come from git rev-parse run by the test itself).",
+      "file": "internal/refs/lookup_test.go",
+      "line": 133
+     },
+     {
+      "severity": "LOW",
+      "category": "coverage-gap",
+      "description": "No test passes a raw full object name (40-hex or 64-hex) as Lookup's ref input. RR-FR-002's first clause (\"Lookup MUST accept full object names of both SHA-1 (40 hex digits) and SHA-256 (64 hex digits) repositories\") is covered only on the output side (TestParseObjectName, TestLookup_SHA256Repository). If the clause is also read as input acceptance, a future Normalize or Lookup change that mangles raw SHAs would pass the entire suite. Adding `head` to the spellings table (and the 64-hex head in the SHA-256 test) locks the input reading and disambiguates the FR.",
+      "root_cause": "RR-FR-002's acceptance clause is ambiguous between input and output readings, and the suite covers only the output reading; the input path works today only because Normalize happens to pass hex strings through unmodified, which no test pins.",
+      "file": "internal/refs/lookup_test.go",
+      "line": 44
+     },
+     {
+      "severity": "LOW",
+      "category": "coverage-gap",
+      "description": "Lookup's plain error wrap at lookup.go:37 (non-ExitError path: git binary unavailable, or exit with empty stderr) is the only reachable-but-untested failure branch \u2014 Gaze confirms lines 37 and 41 as the uncovered lines. Line 41's seam (parseObjectName) is table-tested per design D4, but line 37 is deterministically reachable without a fake git: `t.Setenv(\"PATH\", t.TempDir())` makes exec.Command fail with a non-ExitError, and a small test would extend RR-FR-005's \"error names the ref\" guarantee to this branch.",
+      "root_cause": "The design covers the malformed-output path through the pure-function seam but leaves the exec-failure wrap branch with no reaching test; a PATH-stripping test was not considered.",
+      "file": "internal/refs/lookup.go",
+      "line": 37
+     },
+     {
+      "severity": "LOW",
+      "category": "fixture-portability",
+      "description": "Both test helpers use `git init -q -b main` (lookup_test.go:23, provenance_test.go:19), which requires git 2.28+ (initial-branch flag, 2020). proposal.md and design.md D2 document a git 2.24 runtime floor for `--end-of-options`, so the documented 2.24\u20132.27 support window cannot be exercised by the suite: a contributor on git 2.24\u20132.27 sees setup failures (`unknown switch 'b'`) in every test even though the production code would work. Fixture reproducibility across environments should match the documented floor.",
+      "root_cause": "Test setup adopts a newer git feature than the documented runtime requirement, silently raising the suite's toolchain floor above the change's stated floor without recording it.",
+      "file": "internal/refs/lookup_test.go",
+      "line": 23
+     }
+    ]
+   }
+  },
+  {
+   "sessionID": "root",
+   "depth": 0,
+   "tool": "consolidate_dispatch",
+   "status": "completed",
+   "input": {},
+   "output": "{\"correlation_id\": \"0b0789a0-3f5b-4b80-8c52-d913df037500\", \"findings\": [{\"severity\": \"LOW\", \"category\": \"resilience\", \"description\": \"Lookup starts the git subprocess with no context.Context and no timeout: cmd.Output() blocks until git exits, and the Lookup signature accepts no ctx, so cancellation or a deadline cannot reach the blocking wait. A git process that never terminates would block Stamp \\u2014 and any future caller \\u2014 indefinitely. No concrete hang vector exists today (rev-parse is a local metadata read; a nil cmd.Stdin gives the child /dev/null, and rev-parse runs no hooks, no pager, and no credential prompt), and the function has n\", \"file\": \"internal/refs/lookup.go\", \"line\": 28, \"truncated\": true}, {\"severity\": \"LOW\", \"category\": \"documentation\", \"description\": \"design.md documents git >= 2.24 as the runtime requirement (--end-of-options, D2) and lists 'git older than 2.24 rejects --end-of-options' as a fail-closed risk, but the change's own tests cannot run below git 2.28: both newRepo helpers (lookup_test.go:23, provenance_test.go:21) invoke `git init -b main`, and `--initial-branch`/`-b` was added in git 2.28. The 2.24-2.27 range is therefore claimed supported but untestable by this suite, and the documented fail-closed behavior on old git is never exercised by \", \"file\": \"internal/refs/lookup_test.go\", \"line\": 23, \"truncated\": true}, {\"severity\": \"MEDIUM\", \"category\": \"process\", \"description\": \"All eight tasks.md checkboxes remain unchecked although the work they describe is present in the same change and verified: the code for tasks 1.1-2.2 exists in internal/refs and internal/provenance, and the task 3.1 verification commands (go vet ./..., go test -race -count=1 ./...) both PASS in the review pre-flight. MP-019 defines a task as complete when its own verification passes and requires flipping to [x] immediately, never batched.\", \"file\": \"openspec/changes/ref-lookup/tasks.md\", \"line\": 3}, {\"severity\": \"LOW\", \"category\": \"convention\", \"description\": \"No task in tasks.md carries the exact file path of the file it modifies: tasks name functions and packages only (\\\"Add `parseObjectName` and `gitEnv`\\\", \\\"Add `refs.Lookup`\\\", \\\"Change `provenance.Stamp`\\\"). MP-016 requires each task to describe one actionable unit \\\"with exact file paths\\\".\", \"file\": \"openspec/changes/ref-lookup/tasks.md\", \"line\": 3}, {\"severity\": \"LOW\", \"category\": \"dry\", \"description\": \"The change adds two private newRepo helpers performing the same git init + empty-commit setup (internal/refs/lookup_test.go:16 and internal/provenance/provenance_test.go:12) with diverging hardening: the refs helper routes git through runGit + gitEnv (ambient GIT_* stripped, LC_ALL=C pinned), while the provenance helper calls exec.Command with the inherited environment. An exported GIT_DIR in a developer's shell can therefore redirect the provenance tests' repository setup to the wrong repository \\u2014 a flake \", \"file\": \"internal/provenance/provenance_test.go\", \"line\": 12, \"truncated\": true}, {\"severity\": \"LOW\", \"category\": \"coverage-gap\", \"description\": \"Two defensive error-return branches in Lookup have no coverage: lookup.go:37 (git fails without ExitError stderr \\u2014 e.g. a nonexistent dir or git missing from PATH) and lookup.go:41 (rev-parse output failing parseObjectName validation in context). The gaze report confirms 87.5% line coverage on Lookup with exactly these lines uncovered. The line 37 branch is reachable without any stub \\u2014 Lookup with a nonexistent dir yields a non-ExitError chdir failure \\u2014 and would give RR-FR-005's 'every Lookup error MUST na\", \"file\": \"internal/refs/lookup.go\", \"line\": 37, \"truncated\": true}, {\"severity\": \"LOW\", \"category\": \"test-environment\", \"description\": \"TestLookup_SHA256Repository passes --object-format=sha256 to git init, which requires a newer git than the 2.24 floor design.md D2 documents for --end-of-options (SHA-256 object-format support postdates 2.24). On a git 2.24 toolchain the production code works (fail-closed for other reasons) but the test suite fails at setup via runGit's t.Fatalf, so the suite's environment floor silently exceeds the documented runtime floor. The mismatch is undocumented and unguarded.\", \"file\": \"internal/refs/lookup_test.go\", \"line\": 70}, {\"severity\": \"LOW\", \"category\": \"test-isolation\", \"description\": \"newRepo in the provenance tests runs its setup git commands with the inherited process environment (plain exec.Command, no env filtering), unlike the refs package's runGit helper which strips GIT_* via gitEnv. Ambient GIT_DIR or GIT_WORK_TREE in the test process would redirect the setup repositories (git init and commit honor GIT_DIR), corrupting fixtures before Stamp runs. The failure mode is loud, not silent \\u2014 Lookup itself strips the environment, so Stamp would fail to resolve in dir and the test would f\", \"file\": \"internal/provenance/provenance_test.go\", \"line\": 22, \"truncated\": true}, {\"severity\": \"LOW\", \"category\": \"assertion-robustness\", \"description\": \"TestLookup_UnknownRefCarriesGitDiagnostic asserts the literal string \\\"Needed a single revision\\\". RR-FR-005 requires the error to carry git's diagnostic, which this proves concretely \\u2014 but the hardcoded wording couples the test to upstream git's phrasing. LC_ALL=C stabilizes locale, not wording; a future git rewording fails this test while the code under test remains correct (false failure).\", \"file\": \"internal/refs/lookup_test.go\", \"line\": 133}, {\"severity\": \"LOW\", \"category\": \"coverage-gap\", \"description\": \"No test passes a raw full object name (40-hex or 64-hex) as Lookup's ref input. RR-FR-002's first clause (\\\"Lookup MUST accept full object names of both SHA-1 (40 hex digits) and SHA-256 (64 hex digits) repositories\\\") is covered only on the output side (TestParseObjectName, TestLookup_SHA256Repository). If the clause is also read as input acceptance, a future Normalize or Lookup change that mangles raw SHAs would pass the entire suite. Adding `head` to the spellings table (and the 64-hex head in the SHA-256 \", \"file\": \"internal/refs/lookup_test.go\", \"line\": 44, \"truncated\": true}, {\"severity\": \"LOW\", \"category\": \"coverage-gap\", \"description\": \"Lookup's plain error wrap at lookup.go:37 (non-ExitError path: git binary unavailable, or exit with empty stderr) is the only reachable-but-untested failure branch \\u2014 Gaze confirms lines 37 and 41 as the uncovered lines. Line 41's seam (parseObjectName) is table-tested per design D4, but line 37 is deterministically reachable without a fake git: `t.Setenv(\\\"PATH\\\", t.TempDir())` makes exec.Command fail with a non-ExitError, and a small test would extend RR-FR-005's \\\"error names the ref\\\" guarantee to this branc\", \"file\": \"internal/refs/lookup.go\", \"line\": 37, \"truncated\": true}, {\"severity\": \"LOW\", \"category\": \"fixture-portability\", \"description\": \"Both test helpers use `git init -q -b main` (lookup_test.go:23, provenance_test.go:19), which requires git 2.28+ (initial-branch flag, 2020). proposal.md and design.md D2 document a git 2.24 runtime floor for `--end-of-options`, so the documented 2.24\\u20132.27 support window cannot be exercised by the suite: a contributor on git 2.24\\u20132.27 sees setup failures (`unknown switch 'b'`) in every test even though the production code would work. Fixture reproducibility across environments should match the documented fl\", \"file\": \"internal/refs/lookup_test.go\", \"line\": 23, \"truncated\": true}]}",
+   "metadata": null
+  },
+  {
+   "sessionID": "root",
+   "depth": 0,
+   "tool": "consolidate_dispatch",
+   "status": "completed",
+   "input": {},
+   "output": "{\"correlation_id\": \"0b0789a0-3f5b-4b80-8c52-d913df037500\", \"operation_verdict\": \"APPROVE WITH ADVISORIES\"}",
+   "metadata": null
+  }
+ ],
+ "text": "",
+ "sessionCount": 10,
+ "usage": {
+  "input_tokens": 704667,
+  "output_tokens": 35091,
+  "reasoning_tokens": 181218,
+  "cache_read_tokens": 5803008,
+  "cache_creation_tokens": 0,
+  "cost_usd": 0,
+  "turns": 65,
+  "tool_calls_count": 55
+ },
+ "sessions": [
+  {
+   "sessionID": "s0",
+   "depth": 0,
+   "agent": "autonomy",
+   "model": "",
+   "turns": 0,
+   "input_tokens": 0,
+   "output_tokens": 0,
+   "reasoning_tokens": 0,
+   "cache_read_tokens": 0,
+   "last_finish": "",
+   "text_chars": 0,
+   "started": 1796088978967,
+   "finished": 1796090898002
+  },
+  {
+   "sessionID": "s1",
+   "depth": 1,
+   "agent": "divisor-testing",
+   "model": "",
+   "turns": 0,
+   "input_tokens": 0,
+   "output_tokens": 0,
+   "reasoning_tokens": 0,
+   "cache_read_tokens": 0,
+   "last_finish": "",
+   "text_chars": 0,
+   "started": 1796090263030,
+   "finished": 1796090608595
+  }
+ ]
+}

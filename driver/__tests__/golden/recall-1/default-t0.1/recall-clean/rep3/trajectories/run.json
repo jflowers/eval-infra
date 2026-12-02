@@ -1,0 +1,187 @@
+{
+ "toolCalls": [
+  {
+   "sessionID": "root",
+   "depth": 0,
+   "tool": "dispatch_review_runs",
+   "status": "completed",
+   "input": {},
+   "output": "",
+   "metadata": {
+    "status": "ok",
+    "correlation_id": "b26102be-d310-4a1c-916e-be00e8c20195",
+    "runs_completed": 8,
+    "runs_failed": 0,
+    "runs_skipped": 4,
+    "findings": [
+     {
+      "severity": "MEDIUM",
+      "category": "integrity",
+      "description": "Lookup resolves the *normalized* name, and Normalize (internal/refs/refs.go:9) strips only the leading refs/heads/ prefix, so the fully-qualified spelling \"refs/heads/X\" is degraded to the ambiguous shorthand \"X\" before it reaches git. git resolves unqualified names in the order refs/<name>, refs/tags/<name>, refs/heads/<name>, refs/remotes/<name> (gitrevisions(7)), so in a repository where a tag and a branch share the short name X, Stamp(dir, \"refs/heads/X\") silently pins the TAG's commit while the artifact was built from the branch. No error is returned, and cmd.Output() discards stderr on success, so even git's \"refname 'X' is ambiguous\" warning is swallowed. The result is a provenance record that misattributes the source revision \u2014 the exact failure this change exists to prevent (proposal.md, Why) \u2014 and the collision can be created deliberately by anyone with tag-push rights, since tags are typically less protected than branches. The spec bakes the defect in: RR-FR-001 (openspec/changes/ref-lookup/specs/ref-resolution/spec.md:17) mandates resolution \"after refs.Normalize\".",
+      "root_cause": "A display-comparison helper (Normalize, documented as making \"branch names compare equal however they were written\") is reused for resolution, discarding the disambiguation the caller expressed by using the fully-qualified ref spelling.",
+      "file": "internal/refs/lookup.go",
+      "line": 24
+     },
+     {
+      "severity": "LOW",
+      "category": "environment-hardening",
+      "description": "gitEnv filters environment entries with a case-sensitive \"GIT_\" prefix test. On Windows the environment namespace is case-insensitive at the OS level while os.Environ() preserves the stored casing, so an ambient \"git_dir\" or \"Git_Work_Tree\" slips past the filter yet is still honored by git's getenv and can redirect Lookup to a different repository \u2014 violating RR-FR-004 (\"dir alone selects the repository\") on that platform. The file carries no GOOS build restriction, so the code compiles for Windows even if it is not a currently shipped target. Advisory only: requires Windows plus an oddly-cased ambient variable.",
+      "root_cause": "Case-sensitive prefix comparison against an environment namespace that Windows matches case-insensitively.",
+      "file": "internal/refs/lookup.go",
+      "line": 61
+     },
+     {
+      "severity": "LOW",
+      "category": "resilience",
+      "description": "Lookup executes git via cmd.Output() with no deadline and no context parameter. A wedged git process \u2014 e.g. dir on a stalled network filesystem, or an unexpected git binary on PATH \u2014 blocks Stamp and its caller indefinitely; callers have no cancellation path to bound the wait. Likelihood is low for a single local rev-parse (design.md notes one process per artifact), so this is advisory, but the API shape (no context.Context) makes retrofitting later a signature break.",
+      "root_cause": "Blocking subprocess execution without deadline or context propagation.",
+      "file": "internal/refs/lookup.go",
+      "line": 31
+     },
+     {
+      "severity": "MEDIUM",
+      "category": "task-bookkeeping",
+      "description": "Every checkbox in tasks.md remains unchecked although the work is complete on the branch. internal/refs/lookup.go, internal/refs/lookup_test.go, and the provenance changes exist and pass, and the pre-flight executed task 3.1's exact commands (go vet ./..., go test -race -count=1 ./...) with PASS. Tasks 1.1-2.2 and 3.1 are demonstrably done, so the checklist records a state the branch has already moved past.",
+      "root_cause": "Task bookkeeping was not performed as tasks completed. MP-019 [MUST] requires flipping a task to [x] immediately when it is complete and never batching completions; AGENTS.md ('Mark checkboxes [x] immediately on completion') and the OpenSpec schema apply instruction ('Check off each task as you complete it') state the same rule. An all-unchecked tasks.md accompanying a fully implemented change is a false audit record for the OpenSpec apply/archive workflow.",
+      "file": "openspec/changes/ref-lookup/tasks.md",
+      "line": 3
+     },
+     {
+      "severity": "LOW",
+      "category": "test-isolation",
+      "description": "newRepo's git fixture commands (lines 22 and 26) inherit the ambient environment, while the equivalent helper in internal/refs/lookup_test.go filters GIT_* and LC_ALL through gitEnv before running git. With GIT_DIR or GIT_WORK_TREE exported in the test environment, the fixture repository is created at the wrong location while the system under test (Stamp -> Lookup) scrubs its own environment and reads dir, producing confusing failures instead of a correct fixture.",
+      "root_cause": "The fixture helper was duplicated across the two packages' test files without carrying over the environment hygiene the refs package established; gitEnv is unexported and cannot be shared across packages, so the copy silently diverged in rigor.",
+      "file": "internal/provenance/provenance_test.go",
+      "line": 22
+     },
+     {
+      "severity": "LOW",
+      "category": "spec-convention",
+      "description": "Tasks 1.1, 1.2, 2.1, and 2.2 name functions and packages (parseObjectName, gitEnv, refs.Lookup, provenance.Stamp) but never state their target files (internal/refs/lookup.go, internal/refs/lookup_test.go, internal/provenance/provenance.go, internal/provenance/provenance_test.go). MP-016 [MUST] requires each tasks.md item to describe one actionable unit with exact file paths.",
+      "root_cause": "Task descriptions stopped at function identity and left the file targets to implementer inference; the FR-NNN traceability is otherwise excellent, but the literal file-path contract of MP-016 is unmet for the four code tasks.",
+      "file": "openspec/changes/ref-lookup/tasks.md",
+      "line": 5
+     },
+     {
+      "severity": "LOW",
+      "category": "test-isolation",
+      "description": "The provenance test fixture runs git via exec.Command with the inherited ambient environment, while the refs harness introduced in the same change scrubs GIT_* variables and pins LC_ALL through gitEnv (lookup_test.go:34). With GIT_DIR or GIT_WORK_TREE exported in the developer's environment, `git -C dir commit` and `git -C dir rev-parse HEAD` (provenance_test.go:22,26) operate on the wrong repository, so TestStamp_PinsResolvedCommit and TestStamp_FailsWithoutCommit fail spuriously \u2014 an environment-dependent failure, not a code defect. CI is unaffected (pre-flight `go test -race -count=1 ./...` PASS) and the production contract (RR-FR-004) is regression-protected by TestLookup_IgnoresAmbientGitDir, so this is fixture robustness only.",
+      "root_cause": "The two new test harnesses diverge: gitEnv is unexported in internal/refs, so the provenance package cannot reuse it and the fixture was written without the environment discipline the change itself establishes as the contract.",
+      "file": "internal/provenance/provenance_test.go",
+      "line": 22
+     },
+     {
+      "severity": "LOW",
+      "category": "test-infrastructure",
+      "description": "The fixtures require git >= 2.28 (`git init -b main`, lookup_test.go:23) and >= 2.29 (`--object-format=sha256`, lookup_test.go:70), while design.md D2 and the Risks section document a git 2.24 runtime floor for `--end-of-options`. Consequence: the documented fail-closed behavior on git 2.24-2.27 is unverifiable by this suite, and an environment on those versions fails the tests even where the production code would work \u2014 the coverage strategy's implied floor and the fixtures' actual floor disagree.",
+      "root_cause": "The runtime floor (2.24, from --end-of-options) and the fixture requirements were derived independently; no task or design note pinned the git version the test suite itself needs.",
+      "file": "internal/refs/lookup_test.go",
+      "line": 23
+     },
+     {
+      "severity": "LOW",
+      "category": "test-coverage",
+      "description": "Gaze reports Lookup at 87.5% line coverage with CRAP 6.1 (threshold 15) and 100% contract coverage. The uncovered lines are the two defensive error wraps: lookup.go:37 (exec failure without ExitError stderr, e.g. git missing from PATH) and lookup.go:41 (rev-parse output rejected by parseObjectName inside Lookup). The rejection logic itself is fully table-tested as the pure function parseObjectName per design D4, and no CRAPload function exists, so this is an acceptable residual \u2014 recorded here so it is a tracked decision rather than an unnoticed gap.",
+      "root_cause": "The defensive branches are unreachable through the real-git execution path without a PATH-shimmed fake git or an injected command runner; design D4 deliberately unit-tests the extracted parser instead of shimming git.",
+      "file": "internal/refs/lookup.go",
+      "line": 37
+     },
+     {
+      "severity": "MEDIUM",
+      "category": "status-accuracy",
+      "description": "All nine tasks in openspec/changes/ref-lookup/tasks.md remain unchecked although the work they describe is shipped and verified in this diff: tasks 1.1-1.3 and 2.1-2.2 are implemented by internal/refs/lookup.go, internal/refs/lookup_test.go, and the provenance.go/provenance_test.go changes, and the review pre-flight reports `go vet ./...` and `go test -race -count=1 ./...` passing, which is task 3.1's own verification. MP-019 and AGENTS.md task bookkeeping require flipping a task to `[x]` immediately when its own verification passes, never batching completions. The checkbox state is load-bearing: uf_unleash_detect_resume derives implement-step completion from unchecked task checkboxes, so a resumed run re-enters implementation over already-complete code, and every consumer of tasks.md reads the change as unimplemented.",
+      "root_cause": "Checkbox state was deferred instead of updated as each task completed, leaving the artifact's status metadata out of sync with the verifiably complete implementation.",
+      "file": "openspec/changes/ref-lookup/tasks.md",
+      "line": 3
+     },
+     {
+      "severity": "LOW",
+      "category": "spec-conventions",
+      "description": "Tasks 1.1, 1.2, 2.1, and 2.2 name functions (`parseObjectName`, `gitEnv`, `refs.Lookup`, `provenance.Stamp`) but carry no file paths; only task 1.3 references a path (specs/ref-resolution/spec.md). MP-016 requires every tasks.md task to describe one actionable unit with exact file paths. The proposal's Impact section names the target packages, so ambiguity is low, but the pack requirement is unmet and the fix is trivial (append internal/refs/lookup.go, internal/provenance/provenance.go, and the test files to the task lines).",
+      "root_cause": "Task lines were authored from the proposal's function-level What Changes list rather than the meta-prompt pack's path-carrying task format, leaving each task's target file implicit.",
+      "file": "openspec/changes/ref-lookup/tasks.md",
+      "line": 3
+     },
+     {
+      "severity": "MEDIUM",
+      "category": "test-isolation",
+      "description": "The provenance test fixture (newRepo) runs its git setup commands and the rev-parse call that produces the expected `head` oracle via exec.Command with the inherited ambient environment and only a `-C dir` argument (lines 22 and 26). Ambient GIT_DIR overrides cwd-based repository discovery, so when GIT_* variables are exported (for example `go test` invoked from a git hook, which runs with GIT_DIR set), `git -C dir init/commit/rev-parse` can operate on a repository outside t.TempDir(): the fixture can write an empty commit into the ambient repository and derive `head` from the wrong repository. The same change's refs fixture (runGit -> gitEnv, lookup_test.go:34) scrubs GIT_* and pins LC_ALL=C precisely because RR-FR-004 treats ambient GIT_* redirection as a first-class threat. The Stamp-level tests silently assume that condition away, so the fixture's oracle can diverge from the code under test (which scrubs its environment) under exactly the environment the feature defends against. The failure is usually loud, but the fixture can mutate state outside its t.TempDir() sandbox.",
+      "root_cause": "The fixture was duplicated per package and the environment hardening implemented in the internal/refs fixture (gitEnv) was not carried into the internal/provenance fixture; the ambient-environment threat model established by RR-FR-004 was applied to the production code and one fixture but not to the consumer package's fixture.",
+      "file": "internal/provenance/provenance_test.go",
+      "line": 22
+     },
+     {
+      "severity": "LOW",
+      "category": "test-portability",
+      "description": "The change documents a git 2.24 runtime floor (design.md D2 and proposal.md Impact: `--end-of-options` requires git 2.24+), but the test fixtures require newer git: `git init -b main` (lookup_test.go:23 and provenance_test.go:19) requires git 2.28+, and TestLookup_SHA256Repository's `--object-format=sha256` (line 70) requires git 2.29+. On git 2.24-2.27 every fixture-based test fails at init and on 2.28 the SHA-256 test fails, while the production code works as specified \u2014 the suite cannot validate a runtime the change claims to support. design.md's risk note ('git older than 2.24 rejects --end-of-options') therefore understates the tested floor.",
+      "root_cause": "The documented toolchain floor was derived from the production code path only (rev-parse --end-of-options); fixture tool requirements (git init -b, --object-format=sha256) were not included in the floor assessment.",
+      "file": "internal/refs/lookup_test.go",
+      "line": 70
+     }
+    ]
+   }
+  },
+  {
+   "sessionID": "root",
+   "depth": 0,
+   "tool": "consolidate_dispatch",
+   "status": "completed",
+   "input": {},
+   "output": "{\"correlation_id\": \"b26102be-d310-4a1c-916e-be00e8c20195\", \"findings\": [{\"severity\": \"MEDIUM\", \"category\": \"integrity\", \"description\": \"Lookup resolves the *normalized* name, and Normalize (internal/refs/refs.go:9) strips only the leading refs/heads/ prefix, so the fully-qualified spelling \\\"refs/heads/X\\\" is degraded to the ambiguous shorthand \\\"X\\\" before it reaches git. git resolves unqualified names in the order refs/<name>, refs/tags/<name>, refs/heads/<name>, refs/remotes/<name> (gitrevisions(7)), so in a repository where a tag and a branch share the short name X, Stamp(dir, \\\"refs/heads/X\\\") silently pins the TAG's commit while the artifac\", \"file\": \"internal/refs/lookup.go\", \"line\": 24, \"truncated\": true}, {\"severity\": \"LOW\", \"category\": \"environment-hardening\", \"description\": \"gitEnv filters environment entries with a case-sensitive \\\"GIT_\\\" prefix test. On Windows the environment namespace is case-insensitive at the OS level while os.Environ() preserves the stored casing, so an ambient \\\"git_dir\\\" or \\\"Git_Work_Tree\\\" slips past the filter yet is still honored by git's getenv and can redirect Lookup to a different repository \\u2014 violating RR-FR-004 (\\\"dir alone selects the repository\\\") on that platform. The file carries no GOOS build restriction, so the code compiles for Windows even if \", \"file\": \"internal/refs/lookup.go\", \"line\": 61, \"truncated\": true}, {\"severity\": \"LOW\", \"category\": \"resilience\", \"description\": \"Lookup executes git via cmd.Output() with no deadline and no context parameter. A wedged git process \\u2014 e.g. dir on a stalled network filesystem, or an unexpected git binary on PATH \\u2014 blocks Stamp and its caller indefinitely; callers have no cancellation path to bound the wait. Likelihood is low for a single local rev-parse (design.md notes one process per artifact), so this is advisory, but the API shape (no context.Context) makes retrofitting later a signature break.\", \"file\": \"internal/refs/lookup.go\", \"line\": 31}, {\"severity\": \"MEDIUM\", \"category\": \"task-bookkeeping\", \"description\": \"Every checkbox in tasks.md remains unchecked although the work is complete on the branch. internal/refs/lookup.go, internal/refs/lookup_test.go, and the provenance changes exist and pass, and the pre-flight executed task 3.1's exact commands (go vet ./..., go test -race -count=1 ./...) with PASS. Tasks 1.1-2.2 and 3.1 are demonstrably done, so the checklist records a state the branch has already moved past.\", \"file\": \"openspec/changes/ref-lookup/tasks.md\", \"line\": 3}, {\"severity\": \"LOW\", \"category\": \"test-isolation\", \"description\": \"newRepo's git fixture commands (lines 22 and 26) inherit the ambient environment, while the equivalent helper in internal/refs/lookup_test.go filters GIT_* and LC_ALL through gitEnv before running git. With GIT_DIR or GIT_WORK_TREE exported in the test environment, the fixture repository is created at the wrong location while the system under test (Stamp -> Lookup) scrubs its own environment and reads dir, producing confusing failures instead of a correct fixture.\", \"file\": \"internal/provenance/provenance_test.go\", \"line\": 22}, {\"severity\": \"LOW\", \"category\": \"spec-convention\", \"description\": \"Tasks 1.1, 1.2, 2.1, and 2.2 name functions and packages (parseObjectName, gitEnv, refs.Lookup, provenance.Stamp) but never state their target files (internal/refs/lookup.go, internal/refs/lookup_test.go, internal/provenance/provenance.go, internal/provenance/provenance_test.go). MP-016 [MUST] requires each tasks.md item to describe one actionable unit with exact file paths.\", \"file\": \"openspec/changes/ref-lookup/tasks.md\", \"line\": 5}, {\"severity\": \"LOW\", \"category\": \"test-isolation\", \"description\": \"The provenance test fixture runs git via exec.Command with the inherited ambient environment, while the refs harness introduced in the same change scrubs GIT_* variables and pins LC_ALL through gitEnv (lookup_test.go:34). With GIT_DIR or GIT_WORK_TREE exported in the developer's environment, `git -C dir commit` and `git -C dir rev-parse HEAD` (provenance_test.go:22,26) operate on the wrong repository, so TestStamp_PinsResolvedCommit and TestStamp_FailsWithoutCommit fail spuriously \\u2014 an environment-dependent\", \"file\": \"internal/provenance/provenance_test.go\", \"line\": 22, \"truncated\": true}, {\"severity\": \"LOW\", \"category\": \"test-infrastructure\", \"description\": \"The fixtures require git >= 2.28 (`git init -b main`, lookup_test.go:23) and >= 2.29 (`--object-format=sha256`, lookup_test.go:70), while design.md D2 and the Risks section document a git 2.24 runtime floor for `--end-of-options`. Consequence: the documented fail-closed behavior on git 2.24-2.27 is unverifiable by this suite, and an environment on those versions fails the tests even where the production code would work \\u2014 the coverage strategy's implied floor and the fixtures' actual floor disagree.\", \"file\": \"internal/refs/lookup_test.go\", \"line\": 23}, {\"severity\": \"LOW\", \"category\": \"test-coverage\", \"description\": \"Gaze reports Lookup at 87.5% line coverage with CRAP 6.1 (threshold 15) and 100% contract coverage. The uncovered lines are the two defensive error wraps: lookup.go:37 (exec failure without ExitError stderr, e.g. git missing from PATH) and lookup.go:41 (rev-parse output rejected by parseObjectName inside Lookup). The rejection logic itself is fully table-tested as the pure function parseObjectName per design D4, and no CRAPload function exists, so this is an acceptable residual \\u2014 recorded here so it is a tr\", \"file\": \"internal/refs/lookup.go\", \"line\": 37, \"truncated\": true}, {\"severity\": \"MEDIUM\", \"category\": \"status-accuracy\", \"description\": \"All nine tasks in openspec/changes/ref-lookup/tasks.md remain unchecked although the work they describe is shipped and verified in this diff: tasks 1.1-1.3 and 2.1-2.2 are implemented by internal/refs/lookup.go, internal/refs/lookup_test.go, and the provenance.go/provenance_test.go changes, and the review pre-flight reports `go vet ./...` and `go test -race -count=1 ./...` passing, which is task 3.1's own verification. MP-019 and AGENTS.md task bookkeeping require flipping a task to `[x]` immediately when i\", \"file\": \"openspec/changes/ref-lookup/tasks.md\", \"line\": 3, \"truncated\": true}, {\"severity\": \"LOW\", \"category\": \"spec-conventions\", \"description\": \"Tasks 1.1, 1.2, 2.1, and 2.2 name functions (`parseObjectName`, `gitEnv`, `refs.Lookup`, `provenance.Stamp`) but carry no file paths; only task 1.3 references a path (specs/ref-resolution/spec.md). MP-016 requires every tasks.md task to describe one actionable unit with exact file paths. The proposal's Impact section names the target packages, so ambiguity is low, but the pack requirement is unmet and the fix is trivial (append internal/refs/lookup.go, internal/provenance/provenance.go, and the test files t\", \"file\": \"openspec/changes/ref-lookup/tasks.md\", \"line\": 3, \"truncated\": true}, {\"severity\": \"MEDIUM\", \"category\": \"test-isolation\", \"description\": \"The provenance test fixture (newRepo) runs its git setup commands and the rev-parse call that produces the expected `head` oracle via exec.Command with the inherited ambient environment and only a `-C dir` argument (lines 22 and 26). Ambient GIT_DIR overrides cwd-based repository discovery, so when GIT_* variables are exported (for example `go test` invoked from a git hook, which runs with GIT_DIR set), `git -C dir init/commit/rev-parse` can operate on a repository outside t.TempDir(): the fixture can write\", \"file\": \"internal/provenance/provenance_test.go\", \"line\": 22, \"truncated\": true}, {\"severity\": \"LOW\", \"category\": \"test-portability\", \"description\": \"The change documents a git 2.24 runtime floor (design.md D2 and proposal.md Impact: `--end-of-options` requires git 2.24+), but the test fixtures require newer git: `git init -b main` (lookup_test.go:23 and provenance_test.go:19) requires git 2.28+, and TestLookup_SHA256Repository's `--object-format=sha256` (line 70) requires git 2.29+. On git 2.24-2.27 every fixture-based test fails at init and on 2.28 the SHA-256 test fails, while the production code works as specified \\u2014 the suite cannot validate a runtim\", \"file\": \"internal/refs/lookup_test.go\", \"line\": 70, \"truncated\": true}]}",
+   "metadata": null
+  },
+  {
+   "sessionID": "root",
+   "depth": 0,
+   "tool": "consolidate_dispatch",
+   "status": "completed",
+   "input": {},
+   "output": "{\"correlation_id\": \"b26102be-d310-4a1c-916e-be00e8c20195\", \"operation_verdict\": \"APPROVE WITH ADVISORIES\"}",
+   "metadata": null
+  }
+ ],
+ "text": "",
+ "sessionCount": 10,
+ "usage": {
+  "input_tokens": 773741,
+  "output_tokens": 37797,
+  "reasoning_tokens": 182544,
+  "cache_read_tokens": 7404032,
+  "cache_creation_tokens": 0,
+  "cost_usd": 0,
+  "turns": 81,
+  "tool_calls_count": 71
+ },
+ "sessions": [
+  {
+   "sessionID": "s0",
+   "depth": 0,
+   "agent": "autonomy",
+   "model": "",
+   "turns": 0,
+   "input_tokens": 0,
+   "output_tokens": 0,
+   "reasoning_tokens": 0,
+   "cache_read_tokens": 0,
+   "last_finish": "",
+   "text_chars": 0,
+   "started": 1796070164632,
+   "finished": 1796072010084
+  },
+  {
+   "sessionID": "s1",
+   "depth": 1,
+   "agent": "divisor-linguist",
+   "model": "",
+   "turns": 0,
+   "input_tokens": 0,
+   "output_tokens": 0,
+   "reasoning_tokens": 0,
+   "cache_read_tokens": 0,
+   "last_finish": "",
+   "text_chars": 0,
+   "started": 1796071246431,
+   "finished": 1796071505629
+  }
+ ]
+}

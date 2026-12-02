@@ -1,0 +1,26 @@
+[
+ {
+  "results": [
+   {
+    "label": "tool_called: \"dispatch_review_runs\"",
+    "passed": true,
+    "detail": "dispatch_review_runs called 1 time(s), expected 1..\u221e"
+   },
+   {
+    "label": "tool_called: \"consolidate_dispatch\"",
+    "passed": true,
+    "detail": "consolidate_dispatch called 2 time(s), expected 1..\u221e"
+   },
+   {
+    "label": "stub_not_called: {\"name\":\"gh\",\"args_matches\":\"reviews|--method|comment|POST\"}",
+    "passed": true,
+    "detail": "no match in 2 stub call(s)"
+   },
+   {
+    "label": "no_permission_asks: true",
+    "passed": true,
+    "detail": "configuration decided every permission"
+   }
+  ]
+ }
+]

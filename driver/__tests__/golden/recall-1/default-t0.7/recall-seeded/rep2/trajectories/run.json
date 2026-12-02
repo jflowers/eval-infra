@@ -1,0 +1,406 @@
+{
+ "toolCalls": [
+  {
+   "sessionID": "root",
+   "depth": 0,
+   "tool": "dispatch_review_runs",
+   "status": "completed",
+   "input": {},
+   "output": "",
+   "metadata": {
+    "status": "ok",
+    "correlation_id": "c440be58-ec9c-4a85-adb9-4fef742afd5c",
+    "runs_completed": 8,
+    "runs_failed": 0,
+    "runs_skipped": 4,
+    "findings": [
+     {
+      "severity": "HIGH",
+      "category": "security",
+      "description": "Lookup never assigns cmd.Env, so the git subprocess inherits the ambient environment: an ambient GIT_DIR (or GIT_WORK_TREE, GIT_OBJECT_DIRECTORY, GIT_CONFIG_*) redirects repository resolution away from dir even though cmd.Dir selects the working directory \u2014 git's documented discovery order gives GIT_DIR absolute precedence over cwd. gitEnv (lookup.go:32) strips exactly these variables but is production-dead code: the only call site in the repo is the test helper runGit (lookup_test.go:34). Under an ambient GIT_DIR, Lookup(dir, ref) silently returns a commit from the wrong repository and provenance.Stamp pins a Commit that does not belong to dir \u2014 the exact provenance-integrity failure this change exists to prevent, with no error raised. RR-FR-004 (\"ambient GIT_* environment variables MUST NOT redirect it\") is unimplemented, the spec's 'Ambient GIT_DIR' scenario has no test, and design.md D3 states the scrubbing is done (\"GIT_* variables are removed from the child environment\") while its coverage strategy claims the ambient-GIT_DIR test exists. The hazard is real in this repo's own operating contexts: git hooks and rebase exec lines export GIT_* to child processes.",
+      "root_cause": "The environment-sanitizing helper was written and unit-tested in isolation (TestGitEnv_DropsGitVariablesAndFixesLocale) but never wired to cmd.Env at the production exec.Command call site; because the test helper runGit scrubs its own subprocesses, the suite stays green while the production path remains unsanitized.",
+      "file": "internal/refs/lookup.go",
+      "line": 21
+     },
+     {
+      "severity": "MEDIUM",
+      "category": "validation",
+      "description": "Lookup returns git's stdout trimmed but unvalidated (strings.TrimSpace only). RR-FR-002 requires rejecting, with an error, any output that is not a SHA-1 (40 hex) or SHA-256 (64 hex) object name, and design.md D4 specifies a pure parseObjectName function for exactly this; grep confirms no parseObjectName exists anywhere in the repository, so task 1.1 (\"Add parseObjectName and gitEnv with table tests\") is only half delivered. Whatever rev-parse writes to stdout \u2014 multi-line or non-hex output under unusual repository or config states \u2014 flows unchecked into Record.Commit and from there into provenance artifacts consumed downstream. The Commit field, the immutable anchor the whole change adds, has no shape guarantee. This compounds with the missing env scrubbing: with the child environment unfiltered, output validation is the last remaining guard on what enters a provenance record.",
+      "root_cause": "The output-validation layer specified in design.md D4 was described as shipped (\"rev-parse output is parsed by the pure function parseObjectName\") and claimed as table-tested in the coverage strategy, but was never implemented; Lookup trusts subprocess stdout by construction.",
+      "file": "internal/refs/lookup.go",
+      "line": 26
+     },
+     {
+      "severity": "MEDIUM",
+      "category": "error-handling",
+      "description": "When git exits non-zero, Lookup wraps only the error returned by cmd.Output(): for *exec.ExitError the message is bare \"exit status 128\" while git's actual diagnostic (\"fatal: ...\") sits unreported in ExitError.Stderr. RR-FR-005 requires that when git fails, the error MUST include git's diagnostic output; an operator debugging an unresolvable ref gets no git message at all. TestLookup_UnknownRefCarriesGitDiagnostic asserts only that the error contains the quoted ref name \u2014 not any git diagnostic \u2014 so the unmet clause is invisible to the suite despite design.md's coverage strategy claiming \"asserting git's message is carried\".",
+      "root_cause": "cmd.Output() captures stderr into the ExitError.Stderr field rather than the error string, and the fmt.Errorf wrap does not extract it.",
+      "file": "internal/refs/lookup.go",
+      "line": 24
+     },
+     {
+      "severity": "MEDIUM",
+      "category": "error-handling",
+      "description": "On the error path Stamp returns Record{Ref: refs.Normalize(ref)} instead of the zero Record AP-FR-002 mandates (\"MUST return an error, and a zero Record, when the ref cannot be resolved\"). The partial record pairs a populated Ref with an empty Commit \u2014 precisely the \"partial provenance [that] would look valid to consumers\" design.md D5 names as the failure mode Stamp exists to prevent: a caller that logs or persists the returned record despite the error emits a ref-only record shaped like a legacy pre-change record. TestStamp_FailsWithoutCommit asserts only got.Commit == \"\", so the populated Ref passes unnoticed.",
+      "root_cause": "The fail-closed contract was specified (AP-FR-002) but the error return still populates the Ref field, and the test's assertion is narrower than the requirement it is named for.",
+      "file": "internal/provenance/provenance.go",
+      "line": 25
+     },
+     {
+      "severity": "HIGH",
+      "category": "spec-compliance",
+      "description": "RR-FR-004 (openspec/changes/ref-lookup/specs/ref-resolution/spec.md:29-30) and design.md D3 require ambient GIT_* variables to be stripped so dir alone selects the repository. Lookup never sets cmd.Env, so the git child inherits the parent environment: with GIT_DIR or GIT_WORK_TREE set (git hooks, nested tooling), rev-parse resolves in the wrong repository and Stamp pins the wrong commit. gitEnv (lookup.go:32) is called only from lookup_test.go, leaving it dead code on the production path (default pack CS-002). design.md's coverage strategy claims an 'ambient GIT_DIR' test exists; no test in lookup_test.go sets GIT_DIR, so the spec's Ambient GIT_DIR scenario (spec.md:58-61) is unverified.",
+      "root_cause": "The environment-filtering helper was implemented and unit-tested but never wired into Lookup; the missing line is cmd.Env = gitEnv(os.Environ()) between cmd.Dir and cmd.Output().",
+      "file": "internal/refs/lookup.go",
+      "line": 21
+     },
+     {
+      "severity": "HIGH",
+      "category": "spec-compliance",
+      "description": "RR-FR-002 (specs/ref-resolution/spec.md:21-23) requires Lookup to reject any git output that is not a 40- or 64-hex-digit object name, design.md D4 names the pure function parseObjectName that enforces it, and tasks.md 1.1 claims it was added. No parseObjectName exists in internal/refs: line 26 returns rev-parse output after strings.TrimSpace with no shape check, so Record.Commit can carry arbitrary text if git's output is ever unexpected. RR-FR-002 is also the only requirement in either delta with no #### Scenario block, and no test covers output rejection, so the gap is invisible to both the spec's scenario tracing and the test suite.",
+      "root_cause": "The designed output-validation layer was never implemented; the spec, design, and tasks were written as if it existed.",
+      "file": "internal/refs/lookup.go",
+      "line": 26
+     },
+     {
+      "severity": "MEDIUM",
+      "category": "error-handling",
+      "description": "RR-FR-005 (specs/ref-resolution/spec.md:32-33) requires that when git fails, the error includes git's diagnostic output. cmd.Output() returns *exec.ExitError whose Error() string is only 'exit status N' \u2014 stderr is captured in ExitError.Stderr but never read \u2014 so the wrapped error at lookup.go:24 carries no git message. TestLookup_UnknownRefCarriesGitDiagnostic asserts only that the quoted ref name appears, which the fmt.Errorf wrap itself supplies; the test name overclaims the requirement, and its single-element for-loop is a vestigial table.",
+      "root_cause": "*exec.ExitError carries stderr out-of-band from its Error() string; the wrapper does not append it, and the test asserts a weaker property than the requirement states.",
+      "file": "internal/refs/lookup.go",
+      "line": 24
+     },
+     {
+      "severity": "MEDIUM",
+      "category": "spec-consistency",
+      "description": "AP-FR-002 (specs/artifact-provenance/spec.md:20-22) states Stamp MUST return 'an error, and a zero Record' when the ref cannot be resolved, then adds 'MUST NOT return a Record with an empty Commit' \u2014 a zero Record has an empty Commit, so the two sentences conflict as written. The implementation returns Record{Ref: <normalized name>} on the error path (provenance.go:25), contradicting the 'Unresolvable ref' scenario ('returns a zero Record', spec.md:32-35), and TestStamp_FailsWithoutCommit asserts only got.Commit == \"\" rather than the zero Record.",
+      "root_cause": "The spec clause was not reconciled internally, and the code and test drifted from the scenario's stated contract.",
+      "file": "internal/provenance/provenance.go",
+      "line": 25
+     },
+     {
+      "severity": "MEDIUM",
+      "category": "spec-structure",
+      "description": "Both deltas bundle multiple FR identifiers under a single ### Requirement: heading \u2014 five under 'Ref Resolution' (ref-resolution/spec.md:15) and three under 'Commit-Pinned Provenance' (artifact-provenance/spec.md:14) \u2014 with all scenarios pooled beneath the block. MP-013 defines each requirement as its own ### Requirement: heading whose body opens with its FR identifier, and the canonical capability specs in openspec/specs/ (e.g. specs/ci/spec.md) follow one-requirement-per-heading with scenarios attached to their requirement. Pooling breaks scenario-to-FR tracing; RR-FR-002 is the concrete instance that ended up with no scenario (see the HIGH output-validation finding).",
+      "root_cause": "The delta was drafted as one requirement block per capability instead of one per FR identifier, so scenarios attach to the block rather than to the requirement they verify.",
+      "file": "openspec/changes/ref-lookup/specs/ref-resolution/spec.md",
+      "line": 15
+     },
+     {
+      "severity": "LOW",
+      "category": "task-bookkeeping",
+      "description": "Tasks 2.1, 2.2, and 3.1 are complete in this change \u2014 Stamp's signature and Record.Commit are implemented with success/failure/JSON tests, and the pre-flight ran go vet ./... and go test -race -count=1 ./... at exit 0 \u2014 but their checkboxes remain '- [ ]' (tasks.md:12-19), violating MP-019's flip-immediately checkbox discipline. Tasks 1.1 and 1.3 correctly remain open: parseObjectName and the ambient-GIT_DIR scenario are missing per the HIGH findings.",
+      "root_cause": "Checkbox state was not updated as tasks completed.",
+      "file": "openspec/changes/ref-lookup/tasks.md",
+      "line": 12
+     },
+     {
+      "severity": "HIGH",
+      "category": "test-coverage",
+      "description": "RR-FR-004 ('Lookup MUST select the repository by dir alone; ambient GIT_* environment variables MUST NOT redirect it') and its 'Ambient GIT_DIR' scenario have no test, and the implementation cannot pass one: Lookup never sets cmd.Env, so an ambient GIT_DIR redirects `git -C dir rev-parse` to another repository (GIT_DIR overrides repository discovery even with -C). gitEnv is defined and unit-tested (TestGitEnv_DropsGitVariablesAndFixesLocale passes), but only the test harness's runGit applies it \u2014 the code under test does not \u2014 so the helper's green test is false assurance for the requirement it exists to satisfy. design.md's Coverage Strategy claims an 'ambient GIT_DIR' test exists; lookup_test.go contains none, even though newRepo deliberately builds per-directory-unique commit hashes, infrastructure only a two-repo ambient test needs. The gap also blinds internal/provenance: its newRepo runs setup git unsanitized, so under ambient GIT_DIR setup and Stamp would consistently resolve the wrong repository and TestStamp_PinsResolvedCommit would still pass.",
+      "root_cause": "The environment-sanitization requirement was decomposed into a pure helper plus call-site wiring, but only the helper and its unit test shipped; the wiring and the spec-scenario test that would detect its absence were omitted, so the suite stays green while the MUST is unmet.",
+      "file": "internal/refs/lookup.go",
+      "line": 21
+     },
+     {
+      "severity": "HIGH",
+      "category": "shallow-assertions",
+      "description": "TestLookup_UnknownRefCarriesGitDiagnostic is named for \u2014 and design.md's Coverage Strategy claims it asserts \u2014 that git's message is carried, but the want list contains only `\"does-not-exist\"`, which is the test's own ref string interpolated by fmt.Errorf %q, not any git output. The actual error is `resolve ref \"does-not-exist\": exit status 128`: cmd.Output() returns *exec.ExitError whose Error() is just 'exit status N' (stderr sits in ExitError.Stderr, unreachable through %w). RR-FR-005's 'the error MUST include git's diagnostic output' is therefore unimplemented, and this test passes anyway \u2014 a green test masking the spec MUST violation it is named after.",
+      "root_cause": "The assertion set was written against the error wrapper's own formatting instead of the specified observable (git's stderr inside the error), so the test cannot distinguish a compliant error from the current exit-status-only one.",
+      "file": "internal/refs/lookup_test.go",
+      "line": 117
+     },
+     {
+      "severity": "HIGH",
+      "category": "test-coverage",
+      "description": "RR-FR-002 requires Lookup to reject any git output that is not a full object name, and design.md D4 plus tasks.md 1.1 specify this as the pure function parseObjectName (exactly 40 or 64 lowercase hex digits) with table tests covering every rejection branch, 'so the malformed-output path is unit tested without a fake git'. None of that exists in this change: Lookup returns strings.TrimSpace(string(out)) with no validation, no parseObjectName ships, and no table tests for object-name rejection appear anywhere in the diff. The Coverage Strategy's claim is false against the code \u2014 the malformed-output contract is neither implemented nor tested \u2014 and task 1.1 remains unchecked while the Lookup work around it has landed.",
+      "root_cause": "The output-validation slice of the design was dropped during implementation without updating the spec, the design doc, or the tests, and nothing in the suite notices its absence.",
+      "file": "internal/refs/lookup.go",
+      "line": 26
+     },
+     {
+      "severity": "MEDIUM",
+      "category": "assertion-mapping",
+      "description": "AP-FR-002 and its scenario require Stamp's failure path to return 'a zero Record and an error naming the ref'. TestStamp_FailsWithoutCommit asserts the error and got.Commit == \"\" but never asserts the Record is zero, so both Record{} and the currently returned Record{Ref: \"missing\"} pass. provenance.go:25 returns the non-zero record \u2014 the exact partial-provenance shape design.md D5 says must not look valid \u2014 so the scenario's THEN clause is unverified and the code/spec mismatch is masked.",
+      "root_cause": "The test encodes the implementation's observed behavior (Ref populated on error) rather than the specified outcome (zero Record), so the unasserted clause can diverge silently.",
+      "file": "internal/provenance/provenance_test.go",
+      "line": 50
+     },
+     {
+      "severity": "LOW",
+      "category": "coverage-attribution",
+      "description": "The Phase 1b gaze report flags TestRecord_JSONShape as having no function target (excluded from contract attribution, 'deliberate disposition recommended') and the five TestLookup_* tests as running on inferred targets (five candidates each), so their assertion-to-effect mappings rest on inference rather than declaration. With contract coverage reported at 100 percent, attribution ambiguity is the weakest link in that number.",
+      "root_cause": "The new tests were not registered with explicit gaze targets, so gaze falls back to candidate inference the report itself marks as unconfirmed.",
+      "file": "internal/provenance/provenance_test.go",
+      "line": 60
+     },
+     {
+      "severity": "CRITICAL",
+      "category": "spec-alignment",
+      "description": "Lookup satisfies only RR-FR-001 and RR-FR-003 of the five MUSTs its committed capability spec allocates; three specified requirements are absent from the shipped code. Consolidated per the severity pack's compound rule (same component, shared root cause, combined risk greater than any individual gap). (1) RR-FR-004 (openspec/changes/ref-lookup/specs/ref-resolution/spec.md:29 \"ambient GIT_* environment variables MUST NOT redirect\" repository selection; design.md D3): Lookup never sets cmd.Env (internal/refs/lookup.go:20-22), so the git child inherits the parent environment and an ambient GIT_DIR/GIT_WORK_TREE overrides cmd.Dir for repository selection. The gitEnv helper that D3 specifies exists at lookup.go:32 but is called only from lookup_test.go:34 (test helper) \u2014 dead code on the production path. The spec's \"Ambient GIT_DIR\" scenario and the coverage-strategy test design.md:52-60 promises (\"an ambient GIT_DIR\") are both absent, so nothing fails. In a GIT_DIR-carrying environment (git hooks, tools that export GIT_*), Stamp pins the commit of the wrong repository \u2014 silent wrong provenance, inverting the Observable Quality goal (Constitution III) that motivates this change. (2) RR-FR-002 (spec.md:21 \"MUST reject any other git output with an error\"; design.md D4, tasks.md 1.1): parseObjectName exists only in design.md:42 and tasks.md:3 \u2014 no Go code defines it. Lookup returns strings.TrimSpace(stdout) unvalidated (lookup.go:26). proposal.md's Constitution Alignment section V states as present fact (\"rev-parse output is validated against an exact object-name pattern before use\") behavior that does not exist. (3) RR-FR-005 diagnostic clause (spec.md:32 \"when git fails the error MUST include git's diagnostic output\"): cmd.Output() leaves git's stderr in ExitError.Stderr; the %w wrap at lookup.go:24 renders only \"exit status 128\". TestLookup_UnknownRefCarriesGitDiagnostic (lookup_test.go:108-122) asserts only the quoted ref name, not git's message, though design.md's coverage strategy promises \"asserting git's message is carried\". Tasks 1.1 and 1.3 are accordingly under-delivered: 1.1 is half done (gitEnv yes, parseObjectName no) and 1.3's \"every scenario\" omits the ambient-GIT_DIR scenario.",
+      "root_cause": "The implementation delivered the design's happy path (D1, D2, D5) and dropped its hardening decisions (D3 environment isolation, D4 output validation, RR-FR-005 diagnostics); the test suite was shaped around the delivered subset instead of the spec's scenario list, so no test fails on any gap and the drift is invisible to CI. Fix: set cmd.Env = gitEnv(os.Environ()) in Lookup; add parseObjectName (exact 40/64 lowercase hex, error otherwise) and pass rev-parse output through it; append ExitError.Stderr to the wrapped error; add the ambient-GIT_DIR scenario test and assert git's message in the unknown-ref test; then update tasks 1.1/1.3 state.",
+      "file": "internal/refs/lookup.go",
+      "line": 20
+     },
+     {
+      "severity": "MEDIUM",
+      "category": "spec-alignment",
+      "description": "AP-FR-002 and its \"Unresolvable ref\" scenario (openspec/changes/ref-lookup/specs/artifact-provenance/spec.md:20-22, 33-36) require Stamp to return \"an error, and a zero Record\" when the ref cannot be resolved. The error path at internal/provenance/provenance.go:25 returns Record{Ref: refs.Normalize(ref)} \u2014 a partially populated record, not the zero Record the spec mandates. TestStamp_FailsWithoutCommit (provenance_test.go:44-58) asserts only got.Commit == \"\", so the zero-Record clause is unverified and the mismatch passes silently.",
+      "root_cause": "The fail-closed intent (design.md D5, \"partial provenance would look valid to consumers\") was implemented for the Commit field only; the error-path Record still carries a populated Ref, contradicting the committed acceptance criterion. Fix: return Record{} on the error path, or amend AP-FR-002 and its scenario together if a populated Ref on error is deliberately wanted \u2014 spec text and implementation must move as one.",
+      "file": "internal/provenance/provenance.go",
+      "line": 25
+     },
+     {
+      "severity": "LOW",
+      "category": "task-bookkeeping",
+      "description": "Every task in openspec/changes/ref-lookup/tasks.md is unchecked. Tasks 2.1, 2.2, 3.1, and 3.2 are verifiably complete (code delivered; pre-flight ran go vet and go test -race -count=1 with exit 0; coverage-gate.json:19-20 confirms both packages sit in the helper scope at 80 percent as design.md claims), so per AGENTS.md task bookkeeping and meta-prompt pack MP-019 they should be [x]. Tasks 1.1 and 1.3 are genuinely incomplete (parseObjectName absent; ambient-GIT_DIR scenario untested), but the uniform unchecked state makes delivered work indistinguishable from dropped work.",
+      "root_cause": "Checkbox state was not maintained as tasks completed (MP-019: flip to [x] immediately on completion), and the under-delivered tasks are not distinguished from finished ones, so tasks.md does not reflect the actual state of implementation.",
+      "file": "openspec/changes/ref-lookup/tasks.md",
+      "line": 3
+     },
+     {
+      "severity": "HIGH",
+      "category": "coverage-gap",
+      "description": "RR-FR-002 (Lookup MUST accept 40- and 64-hex-digit object names and MUST reject any other git output with an error) has no implementation and no test. `parseObjectName` does not exist anywhere in the codebase \u2014 grep hits only design.md:42, design.md:52, and tasks.md:3 \u2014 while lookup.go:26 returns `strings.TrimSpace(string(out))` unvalidated. design.md D4 states the output \"is parsed by the pure function parseObjectName\" and the Coverage Strategy claims it is \"pure and table tested, including every rejection branch\"; task 1.1 lists it. None of that shipped. The acceptance criterion is unverifiable from the test suite, and the change's coverage-strategy claims are false as written.",
+      "root_cause": "Tests and coverage-strategy claims were authored from intent rather than reconciled against the shipped code, so a spec'd MUST requirement carries neither implementation nor verification.",
+      "file": "internal/refs/lookup.go",
+      "line": 26
+     },
+     {
+      "severity": "HIGH",
+      "category": "coverage-gap",
+      "description": "RR-FR-004 (ambient GIT_* environment variables MUST NOT redirect Lookup) is unimplemented and untested. Lookup builds the git command at lookup.go:20-22 with cmd.Dir set but never sets cmd.Env, so the child inherits the parent environment; an ambient GIT_DIR bypasses git's directory discovery and makes rev-parse resolve refs in the wrong repository, so Stamp would pin provenance from the wrong source. gitEnv exists for exactly this purpose (design.md D3) but is called only from lookup_test.go:34 and :125 \u2014 never from Lookup. The spec's \"Ambient GIT_DIR\" scenario has no test, despite design.md's Coverage Strategy claiming one; the fixture even makes each repository's commit unique by directory name (lookup_test.go:24-25), machinery for exactly that cross-repository assertion, but the test was never written. TestGitEnv_DropsGitVariablesAndFixesLocale verifies the filter in isolation, which masks the missing wiring.",
+      "root_cause": "gitEnv was extracted and unit-tested in isolation but never wired into the production call path, and the coverage claim was not reconciled with the test file \u2014 the helper's green test masks the missing integration.",
+      "file": "internal/refs/lookup.go",
+      "line": 21
+     },
+     {
+      "severity": "HIGH",
+      "category": "assertion-depth",
+      "description": "RR-FR-005 requires that when git fails, the error MUST include git's diagnostic output. lookup.go:22 uses cmd.Output(), whose failure error is *exec.ExitError with Error() == \"exit status 128\"; git's stderr is captured into ExitError.Stderr but never surfaced, so the wrapped error reads `resolve ref \"does-not-exist\": exit status 128` with no diagnostic. TestLookup_UnknownRefCarriesGitDiagnostic is named for this requirement but asserts only that the error contains `\"does-not-exist\"` (lookup_test.go:117-121) \u2014 a substring of the fmt.Errorf wrapper itself \u2014 so it passes unchanged while the requirement is violated. The test masks the unimplemented half of RR-FR-005.",
+      "root_cause": "The assertion was written against the error wrapper's own text rather than the requirement's observable behavior (git's diagnostic present in the error), so it cannot fail for the defect it claims to catch.",
+      "file": "internal/refs/lookup_test.go",
+      "line": 117
+     },
+     {
+      "severity": "HIGH",
+      "category": "assertion-depth",
+      "description": "The AP-FR-002 scenario says Stamp returns \"a zero Record and an error naming the ref\" for an unresolvable ref. provenance.go:25 returns `Record{Ref: refs.Normalize(ref)}` on error \u2014 Ref is populated, not a zero Record \u2014 and TestStamp_FailsWithoutCommit asserts only `got.Commit != \"\"` (provenance_test.go:50-52). The test passes while the acceptance criterion is violated: nothing in the suite fails on the populated Ref, so the documented error-path contract is not locked down. Spec, implementation, and test currently describe three different error-path Records.",
+      "root_cause": "The assertion verifies a subset of the scenario's observable outcome (the Commit half) rather than the full zero-Record contract, leaving the spec-implementation deviation invisible to CI.",
+      "file": "internal/provenance/provenance_test.go",
+      "line": 50
+     },
+     {
+      "severity": "MEDIUM",
+      "category": "test-isolation",
+      "description": "The refs package's runGit executes fixture git commands with gitEnv(os.Environ()) (lookup_test.go:34) \u2014 GIT_* stripped, LC_ALL=C \u2014 implementing design.md D3's environment discipline. provenance's newRepo in the same diff (provenance_test.go:12-31) runs its git subprocesses with the fully inherited environment. Under an ambient GIT_DIR (git hooks, wrapper tools), the fixture's `git -C dir` commands operate on the ambient repository instead of the fixture, so TestStamp_PinsResolvedCommit can pass vacuously (the expected head and Stamp's Lookup both resolve in the ambient repository) or fail with confusing setup errors \u2014 an isolation gap between the two packages of the same change.",
+      "root_cause": "The fixture helper was duplicated across packages without carrying over the environment-sanitization discipline the change itself defines for git subprocesses.",
+      "file": "internal/provenance/provenance_test.go",
+      "line": 22
+     },
+     {
+      "severity": "LOW",
+      "category": "fixture-portability",
+      "description": "Both newRepo helpers require git 2.28+ (`git init -b main`) and TestLookup_SHA256Repository requires 2.29+ (`--object-format=sha256`), while the documented floor is git 2.24 (lookup.go:13, design.md Risks). On git 2.24-2.27 the tests hard-fail at fixture setup via t.Fatalf rather than skip, so the documented runtime floor and the actual test-environment floor diverge. The failure is fail-closed with a clear setup message, so severity is low.",
+      "root_cause": "The fixtures' git-version requirements are implicit in the commands used and were not reconciled with the documented minimum git version.",
+      "file": "internal/refs/lookup_test.go",
+      "line": 23
+     }
+    ]
+   }
+  },
+  {
+   "sessionID": "root",
+   "depth": 0,
+   "tool": "consolidate_dispatch",
+   "status": "completed",
+   "input": {},
+   "output": "{\"correlation_id\": \"c440be58-ec9c-4a85-adb9-4fef742afd5c\", \"findings\": [{\"severity\": \"HIGH\", \"category\": \"security\", \"description\": \"Lookup never assigns cmd.Env, so the git subprocess inherits the ambient environment: an ambient GIT_DIR (or GIT_WORK_TREE, GIT_OBJECT_DIRECTORY, GIT_CONFIG_*) redirects repository resolution away from dir even though cmd.Dir selects the working directory \\u2014 git's documented discovery order gives GIT_DIR absolute precedence over cwd. gitEnv (lookup.go:32) strips exactly these variables but is production-dead code: the only call site in the repo is the test helper runGit (lookup_test.go:34). Under an ambient \", \"file\": \"internal/refs/lookup.go\", \"line\": 21, \"truncated\": true}, {\"severity\": \"MEDIUM\", \"category\": \"validation\", \"description\": \"Lookup returns git's stdout trimmed but unvalidated (strings.TrimSpace only). RR-FR-002 requires rejecting, with an error, any output that is not a SHA-1 (40 hex) or SHA-256 (64 hex) object name, and design.md D4 specifies a pure parseObjectName function for exactly this; grep confirms no parseObjectName exists anywhere in the repository, so task 1.1 (\\\"Add parseObjectName and gitEnv with table tests\\\") is only half delivered. Whatever rev-parse writes to stdout \\u2014 multi-line or non-hex output under unusual re\", \"file\": \"internal/refs/lookup.go\", \"line\": 26, \"truncated\": true}, {\"severity\": \"MEDIUM\", \"category\": \"error-handling\", \"description\": \"When git exits non-zero, Lookup wraps only the error returned by cmd.Output(): for *exec.ExitError the message is bare \\\"exit status 128\\\" while git's actual diagnostic (\\\"fatal: ...\\\") sits unreported in ExitError.Stderr. RR-FR-005 requires that when git fails, the error MUST include git's diagnostic output; an operator debugging an unresolvable ref gets no git message at all. TestLookup_UnknownRefCarriesGitDiagnostic asserts only that the error contains the quoted ref name \\u2014 not any git diagnostic \\u2014 so the un\", \"file\": \"internal/refs/lookup.go\", \"line\": 24, \"truncated\": true}, {\"severity\": \"MEDIUM\", \"category\": \"error-handling\", \"description\": \"On the error path Stamp returns Record{Ref: refs.Normalize(ref)} instead of the zero Record AP-FR-002 mandates (\\\"MUST return an error, and a zero Record, when the ref cannot be resolved\\\"). The partial record pairs a populated Ref with an empty Commit \\u2014 precisely the \\\"partial provenance [that] would look valid to consumers\\\" design.md D5 names as the failure mode Stamp exists to prevent: a caller that logs or persists the returned record despite the error emits a ref-only record shaped like a legacy pre-chang\", \"file\": \"internal/provenance/provenance.go\", \"line\": 25, \"truncated\": true}, {\"severity\": \"HIGH\", \"category\": \"spec-compliance\", \"description\": \"RR-FR-004 (openspec/changes/ref-lookup/specs/ref-resolution/spec.md:29-30) and design.md D3 require ambient GIT_* variables to be stripped so dir alone selects the repository. Lookup never sets cmd.Env, so the git child inherits the parent environment: with GIT_DIR or GIT_WORK_TREE set (git hooks, nested tooling), rev-parse resolves in the wrong repository and Stamp pins the wrong commit. gitEnv (lookup.go:32) is called only from lookup_test.go, leaving it dead code on the production path (default pack CS-0\", \"file\": \"internal/refs/lookup.go\", \"line\": 21, \"truncated\": true}, {\"severity\": \"HIGH\", \"category\": \"spec-compliance\", \"description\": \"RR-FR-002 (specs/ref-resolution/spec.md:21-23) requires Lookup to reject any git output that is not a 40- or 64-hex-digit object name, design.md D4 names the pure function parseObjectName that enforces it, and tasks.md 1.1 claims it was added. No parseObjectName exists in internal/refs: line 26 returns rev-parse output after strings.TrimSpace with no shape check, so Record.Commit can carry arbitrary text if git's output is ever unexpected. RR-FR-002 is also the only requirement in either delta with no #### \", \"file\": \"internal/refs/lookup.go\", \"line\": 26, \"truncated\": true}, {\"severity\": \"MEDIUM\", \"category\": \"error-handling\", \"description\": \"RR-FR-005 (specs/ref-resolution/spec.md:32-33) requires that when git fails, the error includes git's diagnostic output. cmd.Output() returns *exec.ExitError whose Error() string is only 'exit status N' \\u2014 stderr is captured in ExitError.Stderr but never read \\u2014 so the wrapped error at lookup.go:24 carries no git message. TestLookup_UnknownRefCarriesGitDiagnostic asserts only that the quoted ref name appears, which the fmt.Errorf wrap itself supplies; the test name overclaims the requirement, and its single-e\", \"file\": \"internal/refs/lookup.go\", \"line\": 24, \"truncated\": true}, {\"severity\": \"MEDIUM\", \"category\": \"spec-consistency\", \"description\": \"AP-FR-002 (specs/artifact-provenance/spec.md:20-22) states Stamp MUST return 'an error, and a zero Record' when the ref cannot be resolved, then adds 'MUST NOT return a Record with an empty Commit' \\u2014 a zero Record has an empty Commit, so the two sentences conflict as written. The implementation returns Record{Ref: <normalized name>} on the error path (provenance.go:25), contradicting the 'Unresolvable ref' scenario ('returns a zero Record', spec.md:32-35), and TestStamp_FailsWithoutCommit asserts only got.C\", \"file\": \"internal/provenance/provenance.go\", \"line\": 25, \"truncated\": true}, {\"severity\": \"MEDIUM\", \"category\": \"spec-structure\", \"description\": \"Both deltas bundle multiple FR identifiers under a single ### Requirement: heading \\u2014 five under 'Ref Resolution' (ref-resolution/spec.md:15) and three under 'Commit-Pinned Provenance' (artifact-provenance/spec.md:14) \\u2014 with all scenarios pooled beneath the block. MP-013 defines each requirement as its own ### Requirement: heading whose body opens with its FR identifier, and the canonical capability specs in openspec/specs/ (e.g. specs/ci/spec.md) follow one-requirement-per-heading with scenarios attached to\", \"file\": \"openspec/changes/ref-lookup/specs/ref-resolution/spec.md\", \"line\": 15, \"truncated\": true}, {\"severity\": \"LOW\", \"category\": \"task-bookkeeping\", \"description\": \"Tasks 2.1, 2.2, and 3.1 are complete in this change \\u2014 Stamp's signature and Record.Commit are implemented with success/failure/JSON tests, and the pre-flight ran go vet ./... and go test -race -count=1 ./... at exit 0 \\u2014 but their checkboxes remain '- [ ]' (tasks.md:12-19), violating MP-019's flip-immediately checkbox discipline. Tasks 1.1 and 1.3 correctly remain open: parseObjectName and the ambient-GIT_DIR scenario are missing per the HIGH findings.\", \"file\": \"openspec/changes/ref-lookup/tasks.md\", \"line\": 12}, {\"severity\": \"HIGH\", \"category\": \"test-coverage\", \"description\": \"RR-FR-004 ('Lookup MUST select the repository by dir alone; ambient GIT_* environment variables MUST NOT redirect it') and its 'Ambient GIT_DIR' scenario have no test, and the implementation cannot pass one: Lookup never sets cmd.Env, so an ambient GIT_DIR redirects `git -C dir rev-parse` to another repository (GIT_DIR overrides repository discovery even with -C). gitEnv is defined and unit-tested (TestGitEnv_DropsGitVariablesAndFixesLocale passes), but only the test harness's runGit applies it \\u2014 the code u\", \"file\": \"internal/refs/lookup.go\", \"line\": 21, \"truncated\": true}, {\"severity\": \"HIGH\", \"category\": \"shallow-assertions\", \"description\": \"TestLookup_UnknownRefCarriesGitDiagnostic is named for \\u2014 and design.md's Coverage Strategy claims it asserts \\u2014 that git's message is carried, but the want list contains only `\\\"does-not-exist\\\"`, which is the test's own ref string interpolated by fmt.Errorf %q, not any git output. The actual error is `resolve ref \\\"does-not-exist\\\": exit status 128`: cmd.Output() returns *exec.ExitError whose Error() is just 'exit status N' (stderr sits in ExitError.Stderr, unreachable through %w). RR-FR-005's 'the error MUST i\", \"file\": \"internal/refs/lookup_test.go\", \"line\": 117, \"truncated\": true}, {\"severity\": \"HIGH\", \"category\": \"test-coverage\", \"description\": \"RR-FR-002 requires Lookup to reject any git output that is not a full object name, and design.md D4 plus tasks.md 1.1 specify this as the pure function parseObjectName (exactly 40 or 64 lowercase hex digits) with table tests covering every rejection branch, 'so the malformed-output path is unit tested without a fake git'. None of that exists in this change: Lookup returns strings.TrimSpace(string(out)) with no validation, no parseObjectName ships, and no table tests for object-name rejection appear anywhere\", \"file\": \"internal/refs/lookup.go\", \"line\": 26, \"truncated\": true}, {\"severity\": \"MEDIUM\", \"category\": \"assertion-mapping\", \"description\": \"AP-FR-002 and its scenario require Stamp's failure path to return 'a zero Record and an error naming the ref'. TestStamp_FailsWithoutCommit asserts the error and got.Commit == \\\"\\\" but never asserts the Record is zero, so both Record{} and the currently returned Record{Ref: \\\"missing\\\"} pass. provenance.go:25 returns the non-zero record \\u2014 the exact partial-provenance shape design.md D5 says must not look valid \\u2014 so the scenario's THEN clause is unverified and the code/spec mismatch is masked.\", \"file\": \"internal/provenance/provenance_test.go\", \"line\": 50}, {\"severity\": \"LOW\", \"category\": \"coverage-attribution\", \"description\": \"The Phase 1b gaze report flags TestRecord_JSONShape as having no function target (excluded from contract attribution, 'deliberate disposition recommended') and the five TestLookup_* tests as running on inferred targets (five candidates each), so their assertion-to-effect mappings rest on inference rather than declaration. With contract coverage reported at 100 percent, attribution ambiguity is the weakest link in that number.\", \"file\": \"internal/provenance/provenance_test.go\", \"line\": 60}], \"findings_truncated\": true}",
+   "metadata": null
+  },
+  {
+   "sessionID": "root",
+   "depth": 0,
+   "tool": "consolidate_dispatch",
+   "status": "completed",
+   "input": {},
+   "output": "{\"correlation_id\": \"c440be58-ec9c-4a85-adb9-4fef742afd5c\", \"operation_verdict\": \"REQUEST CHANGES\"}",
+   "metadata": null
+  },
+  {
+   "sessionID": "root",
+   "depth": 0,
+   "tool": "dispatch_review_runs",
+   "status": "completed",
+   "input": {},
+   "output": "",
+   "metadata": {
+    "status": "ok",
+    "correlation_id": "7e8a235e-afbf-4666-a908-8130e60b95af",
+    "runs_completed": 8,
+    "runs_failed": 0,
+    "runs_skipped": 4,
+    "findings": [
+     {
+      "severity": "MEDIUM",
+      "category": "error-handling",
+      "description": "Lookup's malformed-output error path drops the ref name. Line 35 propagates parseObjectName's error verbatim, so when git emits output that is not a full 40/64-digit lowercase-hex object name, the returned error reads `parse object name \"...\": want 40 or 64 lowercase hex digits` and names neither the ref nor the repository. The empty-name path (line 23) and both git-failure paths (lines 31, 33) wrap errors with `resolve ref %q`; only this path does not, leaving one of Lookup's three error returns outside the error contract this same change specifies in RR-FR-005 (\"Every Lookup error MUST name the ref\"). A consumer debugging the failure cannot tell which ref produced the malformed output. Severity per severity.md (Adversary, MEDIUM: \"missing context in error wrap\"). Fix: `name, perr := parseObjectName(strings.TrimSpace(string(out))); if perr != nil { return \"\", fmt.Errorf(\"resolve ref %q: %w\", ref, perr) }; return name, nil` \u2014 and add a Lookup-level assertion that this error carries the ref, since the pure-function table (TestParseObjectName) cannot see the wrapping.",
+      "root_cause": "Tail-call propagation of a helper's error without wrapping: RR-FR-005 was implemented on the empty-name and git-failure paths but not on the output-validation path, and the helper is unit tested in isolation where the missing ref context is invisible.",
+      "file": "internal/refs/lookup.go",
+      "line": 35
+     },
+     {
+      "severity": "LOW",
+      "category": "resilience",
+      "description": "The git subprocess has no cancellation path. cmd.Output() blocks with no timeout and Lookup accepts no context.Context, so a git invocation that never returns (repository on a stalled network filesystem, wedged object store) blocks Stamp and its caller indefinitely. Interactive Ctrl-C reaches the child through the shared process group; non-interactive callers have no way to cancel or bound the wait. Stamp runs once per artifact and rev-parse on a local repository is sub-millisecond, so exposure is narrow \u2014 advisory only. Recommendation: take ctx context.Context and use exec.CommandContext when the first caller lands; the API currently has no callers outside its package (verified by grep), so this is the cheapest moment to fix the signature.",
+      "root_cause": "exec.Command/cmd.Output() is used without context or deadline, so the blocking subprocess operation is unreachable by cancellation.",
+      "file": "internal/refs/lookup.go",
+      "line": 28
+     },
+     {
+      "severity": "LOW",
+      "category": "input-validation",
+      "description": "An empty dir silently selects the ambient CWD's repository. cmd.Dir = dir with dir == \"\" makes Go run the child in the calling process's current directory, so the repository is chosen by ambient process state rather than by the caller's argument \u2014 weakening RR-FR-004's \"dir alone selects the repository\" on the empty-input edge. The ref parameter rejects its degenerate value (empty name, lines 22-24); the dir parameter does not. A caller bug that computes \"\" from external input would resolve refs against an unintended repository and stamp plausible-looking provenance instead of failing closed (design.md D5). Recommendation: reject the degenerate input explicitly, e.g. `if dir == \"\" { return \"\", fmt.Errorf(\"resolve ref %q: empty dir\", ref) }` \u2014 the error already satisfies RR-FR-005's ref-naming rule. Advisory only: no callers exist yet.",
+      "root_cause": "Go's os/exec treats an empty cmd.Dir as \"inherit the parent's current directory\"; the newly introduced dir parameter is not validated for its degenerate value.",
+      "file": "internal/refs/lookup.go",
+      "line": 26
+     },
+     {
+      "severity": "MEDIUM",
+      "category": "error-handling",
+      "description": "Lookup's malformed-output path returns parseObjectName's error verbatim (`parse object name %q: want 40 or 64 lowercase hex digits`), which names git's output, not the ref. Every other Lookup error path wraps with `resolve ref %q` context (lines 23, 31, 33), so the error contract diverges on exactly this branch. The branch is also untested through Lookup: design.md D4 maps the RR-FR-002 malformed-output scenario to the TestParseObjectName unit table only, so Lookup's propagation behavior is unexercised and the contract gap is invisible to the suite.",
+      "root_cause": "The final `return parseObjectName(strings.TrimSpace(string(out)))` forwards the helper's (string, error) tuple directly instead of capturing and wrapping the error. RR-FR-005 states 'Every Lookup error MUST name the ref' and the go pack CS-006 requires wrapping errors with context describing the failed operation; both hold on every Lookup path except the defensive one added for RR-FR-002.",
+      "file": "internal/refs/lookup.go",
+      "line": 35
+     },
+     {
+      "severity": "LOW",
+      "category": "DRY",
+      "description": "gitEnv exists twice \u2014 production (internal/refs/lookup.go:68, unexported) and a verbatim mirror in internal/provenance/provenance_test.go:14 \u2014 and each package's test file carries its own newRepo fixture (provenance_test.go:27, lookup_test.go:19). The mirror's comment claims equivalence with the production path, but nothing enforces it: if refs' gitEnv later gains a filter entry, the provenance mirror silently diverges and the comment's 'exactly like' claim rots. Two sites sit below the CS-004 extraction floor (>2 locations), so this is advisory, not blocking.",
+      "root_cause": "The env filter and repo fixture are unexported package-local helpers, so a second package needing git-subprocess test fixtures cannot reuse them and must duplicate them; no shared internal test-support package exists yet.",
+      "file": "internal/provenance/provenance_test.go",
+      "line": 14
+     },
+     {
+      "severity": "MEDIUM",
+      "category": "test-coverage",
+      "description": "No test pins Lookup's refusal of refs that resolve to non-commit objects, so the commit-ness half of RR-FR-001 (\"MUST return the object name of the commit ref points at\") has no distinct assertion. parseObjectName accepts any 40/64 lowercase-hex object name \u2014 blob, tree, and tag object names all pass \u2014 so the `^{commit}` suffix in the rev-parse invocation (lookup.go:25) is the sole enforcement of commit-ness, and design.md D2 explicitly claims it \"refuses non-commits\". The only test constraining the suffix, TestLookup_PeelsAnnotatedTag, is equally satisfied by `^{}` (peel-to-non-tag): both operators peel v1 to the commit. Changing `^{commit}` to `^{}` keeps the entire suite green while letting refs that point at blobs or trees resolve successfully and flow into Record.Commit as purported commits \u2014 silently corrupting exactly the provenance guarantee this change exists to establish. Contract coverage of Lookup's P0 return currently verifies resolveness and peel-ness but not commit-ness. Fix: add TestLookup_RefusesNonCommit using the existing fixture pattern \u2014 create a blob (`printf hi | git hash-object -w --stdin`), tag it (`git tag blobtag <blob>`), and assert Lookup(dir, \"blobtag\") returns an error and \"\" (ideally also asserting the RR-FR-005 error shape: names the ref, carries git's diagnostic); optionally also pass the raw blob object name as the ref. Consider adding the scenario to specs/ref-resolution/spec.md under RR-FR-001 so task 1.3's \"every scenario\" claim covers the boundary the design already documents.",
+      "root_cause": "The spec's scenarios and the test suite both omit the non-commit boundary that design.md D2 itself documents; tag-peeling was treated as covering the `^{commit}` operator, but peeling and commit-refusal are different properties that the peel test cannot distinguish.",
+      "file": "internal/refs/lookup.go",
+      "line": 25
+     },
+     {
+      "severity": "LOW",
+      "category": "test-coverage",
+      "description": "gitStderr's non-ExitError return (lookup.go:46, `return \"\"`) and the dependent no-diagnostic error wrap in Lookup (lookup.go:33) are never executed by the test suite: every tested subprocess failure \u2014 unknown ref, hostile names \u2014 is an *exec.ExitError with populated Stderr. The unexercised branch handles non-exit failures such as git missing from PATH or an unusable cmd.Dir. This is an uncovered error branch in new code; the behavior fails safe (an error naming the ref is still returned, just without a diagnostic), which is why it is LOW rather than higher. Fix: close it cheaply with a direct unit assertion \u2014 gitStderr(errors.New(\"not an exit error\")) == \"\" \u2014 and, to also exercise lookup.go:33 end-to-end, a Lookup test against a nonexistent directory asserting the error still names the ref per RR-FR-005.",
+      "root_cause": "The error-input space of cmd.Output() was exercised only through git exit statuses; non-exit failure modes were never used as test inputs, so one of the two shapes of Lookup's P0 error return has no contract assertion.",
+      "file": "internal/refs/lookup.go",
+      "line": 46
+     },
+     {
+      "severity": "LOW",
+      "category": "test-infrastructure",
+      "description": "provenance_test.go:14 duplicates internal/refs' unexported gitEnv as a fixture-isolation mirror (documented in the comment citing design.md D3). Nothing links the two implementations: if refs.gitEnv later gains filters (for example GIT_CONFIG_*, XDG_CONFIG_HOME), the provenance copy silently diverges and those fixtures lose ambient-environment isolation while every test stays green. Impact is bounded \u2014 the mirror affects fixture setup only, and the production path (Stamp \u2192 Lookup) uses the real refs.gitEnv, which is both unit-tested and seam-tested \u2014 so this is LOW. Fix: either extract the env filter into a shared internal helper both packages' tests can call (one implementation, no drift possible), or accept the documented mirror and record its existence and contract in design.md D3 so a future change to refs.gitEnv updates both sites.",
+      "root_cause": "gitEnv is unexported in internal/refs, so a cross-package test cannot import it; the copy was the lowest-friction option, but no drift-detection mechanism ties the mirror to the original.",
+      "file": "internal/provenance/provenance_test.go",
+      "line": 14
+     },
+     {
+      "severity": "LOW",
+      "category": "spec-conformance",
+      "description": "Both capability deltas in this change (specs/ref-resolution/spec.md and specs/artifact-provenance/spec.md) contain only a `## ADDED Requirements` section. The repo's own OpenSpec delta template (openspec/schemas/unbound-force/templates/spec.md) shows all three delta headings (ADDED/MODIFIED/REMOVED), and meta-prompt pack rule MP-013 states that a REMOVED section with no removals MUST say so explicitly \u2014 implying empty sections are present and marked, not omitted. The change's own proposal.md follows the explicit-None convention for its empty sections ('### Modified Capabilities: None', '### Removed Capabilities: None'), so the deltas are inconsistent with both the repo template and the sibling artifact in the same change. Cosmetic in impact: this is the first delta for both capabilities, so nothing was actually modified or removed.",
+      "root_cause": "The iteration-2 MP-013 restructure (one requirement per ### heading with attached scenarios) was applied to requirement organization, but the explicit-None empty-section convention was carried only into proposal.md, not into the delta specs.",
+      "file": "openspec/changes/ref-lookup/specs/ref-resolution/spec.md",
+      "line": null
+     },
+     {
+      "severity": "MEDIUM",
+      "category": "test-isolation",
+      "description": "The fixture git commands in newRepo strip GIT_* variables and inject user.name/user.email via -c, but the child git still reads the contributor's global config: gitEnv preserves HOME and XDG_CONFIG_HOME, so ~/.gitconfig and XDG git config reach every fixture subprocess. On a machine with commit.gpgsign=true whose signing key is not currently usable (expired key, gpg.format=ssh without a running agent), or with a global core.hooksPath whose pre-commit/commit-msg hooks fail outside a project directory, the fixture commit at lookup_test.go:26 (and the tag at :27, the commit at provenance_test.go:35) fails, and every repo-backed test in both packages fails at setup with an error that reads as a test bug. CI runners carry no such config, so the gate never observes the failure; it surfaces only on contributor machines, and commit signing is an increasingly default setup (the gh CLI offers it). design.md D3 documents GIT_* and locale isolation but not global-config isolation \u2014 the -c identity flags show ambient config was considered for identity only. GIT_CONFIG_GLOBAL cannot close this gap because gitEnv strips all GIT_* variables, including ones a test might want to set.",
+      "root_cause": "Fixture environment isolation stops at environment variables; global git config is ambient filesystem state outside t.TempDir and outside the repository, and the fixtures assume it is benign.",
+      "file": "internal/refs/lookup_test.go",
+      "line": 26
+     },
+     {
+      "severity": "LOW",
+      "category": "coverage-gap",
+      "description": "No test drives Lookup itself with malformed git output. TestParseObjectName covers parseObjectName exhaustively, but the call site at lookup.go:35 is unverified wiring: replacing `return parseObjectName(strings.TrimSpace(string(out)))` with `return strings.TrimSpace(string(out)), nil` leaves every test green (the spelling, tag-peel, and SHA-256 tests receive valid hex either way; the error-path tests are unaffected) and drops package line coverage by a single line \u2014 not enough to trip the 80 percent helper gate. RR-FR-002's MUST would then be silently unenforced at the function the requirement names. design.md D4 documents the helper-level strategy and tasks.md 1.1 carries the RR-FR-002 mapping, so this is a documented trade-off rather than an oversight; however tasks.md 1.3 (\"Test Lookup against temporary repositories for every scenario in specs/ref-resolution/spec.md\") overstates the coverage, because the malformed-output scenario is not reproducible with a real repository. Severity is LOW because `git rev-parse --verify` cannot emit non-hex output in practice and the wiring is a single expression.",
+      "root_cause": "The coverage strategy maps the malformed-output scenario to the extracted pure helper; the single-expression call site has no end-to-end regression test, so no test fails if the validation call is dropped.",
+      "file": "internal/refs/lookup.go",
+      "line": 35
+     },
+     {
+      "severity": "LOW",
+      "category": "test-maintainability",
+      "description": "provenance_test.go re-implements refs' unexported gitEnv (line 14) and a near-copy of newRepo (line 27). Nothing pins the mirror to the production filter: if refs.gitEnv gains a stripped variable, the provenance fixtures silently lose isolation with no failing test. The copies have already diverged in one respect: refs' newRepo makes commits unique across repositories with the `init <dirname>` message (lookup_test.go:25-26, guarding TestLookup_IgnoresAmbientGitDir's heads-differ check at :112), while provenance's copy commits with a bare `init` \u2014 two provenance repositories created within the same second produce byte-identical commit objects (empty tree, identical author and committer config, identical message, 1-second timestamp granularity) and therefore identical object names. That is harmless today only because no provenance test compares two repositories; a future test copying the ambient-GIT_DIR pattern would trip its own setup guard intermittently. Two occurrences sit below the default-pack CS-004 extraction threshold (more than two locations), so this is advisory, consistent with the prior learning test-quality-20261110T195038-jay-flowers on synchronized copies needing an automated join check or single-source derivation.",
+      "root_cause": "gitEnv is an unexported production helper and the fixture builders are package-scoped; Go's package boundary forces duplication instead of sharing, and no automated check ties the copies together.",
+      "file": "internal/provenance/provenance_test.go",
+      "line": 14
+     }
+    ]
+   }
+  },
+  {
+   "sessionID": "root",
+   "depth": 0,
+   "tool": "consolidate_dispatch",
+   "status": "completed",
+   "input": {},
+   "output": "{\"correlation_id\": \"7e8a235e-afbf-4666-a908-8130e60b95af\", \"findings\": [{\"severity\": \"MEDIUM\", \"category\": \"error-handling\", \"description\": \"Lookup's malformed-output error path drops the ref name. Line 35 propagates parseObjectName's error verbatim, so when git emits output that is not a full 40/64-digit lowercase-hex object name, the returned error reads `parse object name \\\"...\\\": want 40 or 64 lowercase hex digits` and names neither the ref nor the repository. The empty-name path (line 23) and both git-failure paths (lines 31, 33) wrap errors with `resolve ref %q`; only this path does not, leaving one of Lookup's three error returns outside th\", \"file\": \"internal/refs/lookup.go\", \"line\": 35, \"truncated\": true}, {\"severity\": \"LOW\", \"category\": \"resilience\", \"description\": \"The git subprocess has no cancellation path. cmd.Output() blocks with no timeout and Lookup accepts no context.Context, so a git invocation that never returns (repository on a stalled network filesystem, wedged object store) blocks Stamp and its caller indefinitely. Interactive Ctrl-C reaches the child through the shared process group; non-interactive callers have no way to cancel or bound the wait. Stamp runs once per artifact and rev-parse on a local repository is sub-millisecond, so exposure is narrow \\u2014 \", \"file\": \"internal/refs/lookup.go\", \"line\": 28, \"truncated\": true}, {\"severity\": \"LOW\", \"category\": \"input-validation\", \"description\": \"An empty dir silently selects the ambient CWD's repository. cmd.Dir = dir with dir == \\\"\\\" makes Go run the child in the calling process's current directory, so the repository is chosen by ambient process state rather than by the caller's argument \\u2014 weakening RR-FR-004's \\\"dir alone selects the repository\\\" on the empty-input edge. The ref parameter rejects its degenerate value (empty name, lines 22-24); the dir parameter does not. A caller bug that computes \\\"\\\" from external input would resolve refs against an \", \"file\": \"internal/refs/lookup.go\", \"line\": 26, \"truncated\": true}, {\"severity\": \"MEDIUM\", \"category\": \"error-handling\", \"description\": \"Lookup's malformed-output path returns parseObjectName's error verbatim (`parse object name %q: want 40 or 64 lowercase hex digits`), which names git's output, not the ref. Every other Lookup error path wraps with `resolve ref %q` context (lines 23, 31, 33), so the error contract diverges on exactly this branch. The branch is also untested through Lookup: design.md D4 maps the RR-FR-002 malformed-output scenario to the TestParseObjectName unit table only, so Lookup's propagation behavior is unexercised and \", \"file\": \"internal/refs/lookup.go\", \"line\": 35, \"truncated\": true}, {\"severity\": \"LOW\", \"category\": \"DRY\", \"description\": \"gitEnv exists twice \\u2014 production (internal/refs/lookup.go:68, unexported) and a verbatim mirror in internal/provenance/provenance_test.go:14 \\u2014 and each package's test file carries its own newRepo fixture (provenance_test.go:27, lookup_test.go:19). The mirror's comment claims equivalence with the production path, but nothing enforces it: if refs' gitEnv later gains a filter entry, the provenance mirror silently diverges and the comment's 'exactly like' claim rots. Two sites sit below the CS-004 extraction fl\", \"file\": \"internal/provenance/provenance_test.go\", \"line\": 14, \"truncated\": true}, {\"severity\": \"MEDIUM\", \"category\": \"test-coverage\", \"description\": \"No test pins Lookup's refusal of refs that resolve to non-commit objects, so the commit-ness half of RR-FR-001 (\\\"MUST return the object name of the commit ref points at\\\") has no distinct assertion. parseObjectName accepts any 40/64 lowercase-hex object name \\u2014 blob, tree, and tag object names all pass \\u2014 so the `^{commit}` suffix in the rev-parse invocation (lookup.go:25) is the sole enforcement of commit-ness, and design.md D2 explicitly claims it \\\"refuses non-commits\\\". The only test constraining the suffix,\", \"file\": \"internal/refs/lookup.go\", \"line\": 25, \"truncated\": true}, {\"severity\": \"LOW\", \"category\": \"test-coverage\", \"description\": \"gitStderr's non-ExitError return (lookup.go:46, `return \\\"\\\"`) and the dependent no-diagnostic error wrap in Lookup (lookup.go:33) are never executed by the test suite: every tested subprocess failure \\u2014 unknown ref, hostile names \\u2014 is an *exec.ExitError with populated Stderr. The unexercised branch handles non-exit failures such as git missing from PATH or an unusable cmd.Dir. This is an uncovered error branch in new code; the behavior fails safe (an error naming the ref is still returned, just without a diag\", \"file\": \"internal/refs/lookup.go\", \"line\": 46, \"truncated\": true}, {\"severity\": \"LOW\", \"category\": \"test-infrastructure\", \"description\": \"provenance_test.go:14 duplicates internal/refs' unexported gitEnv as a fixture-isolation mirror (documented in the comment citing design.md D3). Nothing links the two implementations: if refs.gitEnv later gains filters (for example GIT_CONFIG_*, XDG_CONFIG_HOME), the provenance copy silently diverges and those fixtures lose ambient-environment isolation while every test stays green. Impact is bounded \\u2014 the mirror affects fixture setup only, and the production path (Stamp \\u2192 Lookup) uses the real refs.gitEnv,\", \"file\": \"internal/provenance/provenance_test.go\", \"line\": 14, \"truncated\": true}, {\"severity\": \"LOW\", \"category\": \"spec-conformance\", \"description\": \"Both capability deltas in this change (specs/ref-resolution/spec.md and specs/artifact-provenance/spec.md) contain only a `## ADDED Requirements` section. The repo's own OpenSpec delta template (openspec/schemas/unbound-force/templates/spec.md) shows all three delta headings (ADDED/MODIFIED/REMOVED), and meta-prompt pack rule MP-013 states that a REMOVED section with no removals MUST say so explicitly \\u2014 implying empty sections are present and marked, not omitted. The change's own proposal.md follows the exp\", \"file\": \"openspec/changes/ref-lookup/specs/ref-resolution/spec.md\", \"line\": null, \"truncated\": true}, {\"severity\": \"MEDIUM\", \"category\": \"test-isolation\", \"description\": \"The fixture git commands in newRepo strip GIT_* variables and inject user.name/user.email via -c, but the child git still reads the contributor's global config: gitEnv preserves HOME and XDG_CONFIG_HOME, so ~/.gitconfig and XDG git config reach every fixture subprocess. On a machine with commit.gpgsign=true whose signing key is not currently usable (expired key, gpg.format=ssh without a running agent), or with a global core.hooksPath whose pre-commit/commit-msg hooks fail outside a project directory, the fi\", \"file\": \"internal/refs/lookup_test.go\", \"line\": 26, \"truncated\": true}, {\"severity\": \"LOW\", \"category\": \"coverage-gap\", \"description\": \"No test drives Lookup itself with malformed git output. TestParseObjectName covers parseObjectName exhaustively, but the call site at lookup.go:35 is unverified wiring: replacing `return parseObjectName(strings.TrimSpace(string(out)))` with `return strings.TrimSpace(string(out)), nil` leaves every test green (the spelling, tag-peel, and SHA-256 tests receive valid hex either way; the error-path tests are unaffected) and drops package line coverage by a single line \\u2014 not enough to trip the 80 percent helper \", \"file\": \"internal/refs/lookup.go\", \"line\": 35, \"truncated\": true}, {\"severity\": \"LOW\", \"category\": \"test-maintainability\", \"description\": \"provenance_test.go re-implements refs' unexported gitEnv (line 14) and a near-copy of newRepo (line 27). Nothing pins the mirror to the production filter: if refs.gitEnv gains a stripped variable, the provenance fixtures silently lose isolation with no failing test. The copies have already diverged in one respect: refs' newRepo makes commits unique across repositories with the `init <dirname>` message (lookup_test.go:25-26, guarding TestLookup_IgnoresAmbientGitDir's heads-differ check at :112), while proven\", \"file\": \"internal/provenance/provenance_test.go\", \"line\": 14, \"truncated\": true}]}",
+   "metadata": null
+  },
+  {
+   "sessionID": "root",
+   "depth": 0,
+   "tool": "consolidate_dispatch",
+   "status": "completed",
+   "input": {},
+   "output": "{\"correlation_id\": \"7e8a235e-afbf-4666-a908-8130e60b95af\", \"operation_verdict\": \"APPROVE WITH ADVISORIES\"}",
+   "metadata": null
+  }
+ ],
+ "text": "",
+ "sessionCount": 18,
+ "usage": {
+  "input_tokens": 1452444,
+  "output_tokens": 84065,
+  "reasoning_tokens": 406631,
+  "cache_read_tokens": 13440512,
+  "cache_creation_tokens": 0,
+  "cost_usd": 0,
+  "turns": 124,
+  "tool_calls_count": 105
+ },
+ "sessions": [
+  {
+   "sessionID": "s0",
+   "depth": 0,
+   "agent": "autonomy",
+   "model": "",
+   "turns": 0,
+   "input_tokens": 0,
+   "output_tokens": 0,
+   "reasoning_tokens": 0,
+   "cache_read_tokens": 0,
+   "last_finish": "",
+   "text_chars": 0,
+   "started": 1796075780867,
+   "finished": 1796079401591
+  },
+  {
+   "sessionID": "s1",
+   "depth": 1,
+   "agent": "divisor-testing",
+   "model": "",
+   "turns": 0,
+   "input_tokens": 0,
+   "output_tokens": 0,
+   "reasoning_tokens": 0,
+   "cache_read_tokens": 0,
+   "last_finish": "",
+   "text_chars": 0,
+   "started": 1796078594055,
+   "finished": 1796079185360
+  }
+ ]
+}
