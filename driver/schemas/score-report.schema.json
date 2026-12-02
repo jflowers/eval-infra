@@ -11,8 +11,9 @@
     "driver_sha",
     "git_sha",
     "git_branch",
+    "runs",
     "variants",
-    "runs"
+    "cross_union"
   ],
   "properties": {
     "version": {
@@ -121,13 +122,32 @@
               "source": {
                 "const": "dispatch-metadata"
               }
-            }
+            },
+            "required": [
+              "rounds",
+              "findings_per_round",
+              "final_verdict",
+              "complete",
+              "source"
+            ]
           },
           "cost_usd": {
             "type": "number"
           },
           "duration_s": {
             "type": "number"
+          },
+          "findings": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "blocking_findings": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "failed_reviewer_runs": {
+            "type": "integer",
+            "minimum": 0
           }
         }
       }
@@ -140,7 +160,10 @@
         "required": [
           "variant",
           "scenario",
-          "runs_used"
+          "kind",
+          "runs_used",
+          "runs_excluded",
+          "per_defect"
         ],
         "properties": {
           "variant": {
@@ -176,10 +199,16 @@
             }
           },
           "recall": {
-            "type": "number"
+            "type": [
+              "number",
+              "null"
+            ]
           },
           "blocking_recall": {
-            "type": "number"
+            "type": [
+              "number",
+              "null"
+            ]
           },
           "union2_recall": {
             "type": [
@@ -188,22 +217,72 @@
             ]
           },
           "false_block_rate": {
-            "type": "number"
+            "type": [
+              "number",
+              "null"
+            ]
           },
           "findings_per_run": {
-            "type": "number"
+            "type": [
+              "number",
+              "null"
+            ]
           },
           "failed_reviewer_runs": {
             "type": "integer"
-          },
-          "identical_across_reps": {
-            "type": "boolean"
           },
           "cost_usd": {
             "type": "number"
           },
           "duration_s": {
             "type": "number"
+          },
+          "kind": {
+            "enum": [
+              "seeded",
+              "clean"
+            ]
+          },
+          "runs_excluded": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "rep",
+                "reason"
+              ],
+              "properties": {
+                "rep": {
+                  "type": "integer"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "blocking_per_run": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "unmatched_per_run": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "rounds_per_run": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "incomplete_loops": {
+            "type": "integer",
+            "minimum": 0
           }
         }
       }
@@ -231,7 +310,8 @@
           "recall": {
             "type": "number"
           }
-        }
+        },
+        "additionalProperties": false
       }
     },
     "comparison": {
