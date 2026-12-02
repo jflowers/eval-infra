@@ -6,7 +6,9 @@
   "scripts": {
     "eval": "bun run-eval.ts",
     "typecheck": "bunx tsc --noEmit",
-    "test": "bun test"
+    "test": "bun test",
+    "score": "bun score.ts",
+    "check-key": "bun check-key.ts"
   },
   "dependencies": {
     "@opencode-ai/sdk": "^1.18.4",

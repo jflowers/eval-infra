@@ -27,6 +27,26 @@ specs/            # Speckit spec artifacts
 ```
 <!-- SPECKIT END -->
 
+## Scoring planted-defect evals
+
+A fixture opts in to scoring by holding `answer-key.yaml`
+(`driver/schemas/answer-key.schema.json`): the defects planted in the
+scenario and the patterns that recognise each among a review's
+findings. Without a key nothing changes.
+
+```bash
+cd driver && bun run-eval.ts --fixtures DIR --reps 3 --output OUT   # OUT/<profile>/<fixture>/rep<K>/run.json per rep
+cd driver && bun run score --in OUT --out OUT/scores                # scores.json + report.md; exit 0 whatever the scores, 2 on bad input
+cd driver && bun run check-key --key FILE [--workdir DIR]           # validate a key; check its presence probes on a built scenario
+```
+
+`--rep-index K` numbers the first rep (CI matrix jobs run one rep
+each). `score --fixtures DIR` takes keys from DIR over the copies
+stored with the runs, so a corrected key re-scores old runs.
+Round findings come from each depth-0 `dispatch_review_runs` call's
+metadata, which carries the complete consolidated list; the
+`consolidate_dispatch` summary is cut to 15 findings.
+
 ## Convention Packs
 
 This repository uses convention packs scaffolded by

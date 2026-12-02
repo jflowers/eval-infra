@@ -5,6 +5,9 @@
  * captures token usage metrics, stores results in SQLite, and
  * generates a markdown summary report.
  *
+ * Each fixture runs --reps times per profile (default 1); every rep
+ * writes OUT/<profile>/<fixture>/rep<K>/run.json for `bun run score`.
+ *
  * Usage:
  *   bun run-eval.ts --fixtures ../.eval/fixtures \
  *     --model google-vertex-anthropic/claude-opus-4-6@default \
@@ -12,7 +15,7 @@
  *     --output ../eval-out
  */
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync } from "node:fs"
+import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync, copyFileSync } from "node:fs"
 import { join, dirname, basename, resolve } from "node:path"
 import { execSync } from "node:child_process"
 import { randomUUID } from "node:crypto"
@@ -53,6 +56,8 @@ import {
 } from "./assertions.ts"
 import { extractTrajectory, type Trajectory } from "./trajectory.ts"
 import { gitStatus, prepareWorkdir, readStubLog, withEnv } from "./workdir.ts"
+import { ANSWER_KEY_FILE, AnswerKeyError, loadAnswerKey } from "./answer-key.ts"
+import { parsePositiveInt, repDir, writeRunRecord } from "./runs.ts"
 
 // ── Types ────────────────────────────────────────────────────
 
@@ -108,6 +113,10 @@ interface CliArgs {
   only: string
   /** Tool ids the server must offer; see DriverOptions.requiredTools. */
   requireTools: string[]
+  /** Repetitions of each fixture per profile. */
+  reps: number
+  /** Index of the first repetition (CI matrix jobs run one rep each). */
+  repIndex: number
 }
 
 /** Profile configuration loaded from profiles/<name>.json. */
@@ -144,6 +153,8 @@ function parseArgs(argv: string[]): CliArgs {
     agent: "",
     only: "",
     requireTools: [],
+    reps: 1,
+    repIndex: 1,
   }
 
   for (let i = 0; i < argv.length; i++) {
@@ -214,6 +225,14 @@ function parseArgs(argv: string[]): CliArgs {
         break
       case "--require-tools":
         args.requireTools = (next ?? "").split(",").filter(Boolean)
+        i++
+        break
+      case "--reps":
+        args.reps = parsePositiveInt("--reps", next)
+        i++
+        break
+      case "--rep-index":
+        args.repIndex = parsePositiveInt("--rep-index", next)
         i++
         break
       case "--export-baseline":
@@ -312,6 +331,7 @@ async function executeFixture(
   args: CliArgs,
   db: ReturnType<typeof initDb>,
   profileOverride?: string,
+  rep = 1,
 ): Promise<FixtureOutcome> {
   const activeProfile = profileOverride ?? args.profile
   const fixtureName = basename(fixtureDir)
@@ -389,6 +409,7 @@ async function executeFixture(
   let exitStatus = "success"
   let errorMessage: string | null = null
   let trajectory: Trajectory | null = null
+  let trajectoryPath: string | null = null
   const startTime = Date.now()
 
   // Server env carries PATH stubs and setup variables
@@ -423,7 +444,8 @@ async function executeFixture(
     // Full trajectory for offline analysis (cost per subagent, timing)
     const trajDir = join(args.output, "trajectories")
     mkdirSync(trajDir, { recursive: true })
-    writeFileSync(join(trajDir, `${fixtureName}-${runId}.json`), JSON.stringify({ ...trajectory, interactions: driver.interactions }, null, 2))
+    trajectoryPath = join(trajDir, `${fixtureName}-${runId}.json`)
+    writeFileSync(trajectoryPath, JSON.stringify({ ...trajectory, interactions: driver.interactions }, null, 2))
   } catch (err: unknown) {
     exitStatus = "error"
     errorMessage = err instanceof Error ? err.message : String(err)
@@ -539,6 +561,32 @@ async function executeFixture(
     diff_bytes: diffBytes,
     workdir_diff: diffText,
   }
+
+  // Per-rep run record for offline scoring (bun run score)
+  const dir = repDir(args.output, activeProfile, fixtureName, rep)
+  const keyPath = join(fixtureDir, ANSWER_KEY_FILE)
+  const hasKey = existsSync(keyPath)
+  if (hasKey) {
+    mkdirSync(dir, { recursive: true })
+    copyFileSync(keyPath, join(dir, ANSWER_KEY_FILE))
+  }
+  writeRunRecord(dir, {
+    version: "1.0.0",
+    run_id: runId,
+    variant: activeProfile,
+    scenario: fixtureName,
+    rep,
+    exit_status: exitStatus,
+    error_message: errorMessage,
+    model: args.model,
+    git_sha: args.gitSha || null,
+    git_branch: args.gitBranch || null,
+    cost_usd: tokens.cost_usd,
+    duration_s: durationS,
+    trajectory: trajectoryPath,
+    assertions: assertionResults,
+    answer_key: hasKey ? ANSWER_KEY_FILE : null,
+  })
 
   // Store in database
   insertRun(db, run)
@@ -920,6 +968,18 @@ async function main(): Promise<void> {
   }
   log(`Found ${fixtureDirs.length} fixture(s)`)
 
+  // Answer keys are validated before anything runs: a broken key would
+  // otherwise surface only when the stored runs are scored.
+  for (const dir of fixtureDirs) {
+    try {
+      loadAnswerKey(dir)
+    } catch (err) {
+      if (!(err instanceof AnswerKeyError)) throw err
+      log(err.message)
+      process.exit(2)
+    }
+  }
+
   // Dry-run mode (T036) — estimate costs without executing
   if (args.dryRun) {
     await executeDryRun(fixtureDirs, args, db)
@@ -958,15 +1018,18 @@ async function main(): Promise<void> {
 
     for (const fixtureDir of fixtureDirs) {
       const fixtureName = basename(fixtureDir)
-      log(`\n── Fixture: ${fixtureName} (profile: ${profileName}) ──`)
+      for (let rep = args.repIndex; rep < args.repIndex + args.reps; rep++) {
+        log(`\n── Fixture: ${fixtureName} (profile: ${profileName}, rep ${rep}) ──`)
 
-      const outcome = await executeFixture(
-        fixtureDir,
-        args,
-        db,
-        args.profiles.length > 0 ? profileName : undefined,
-      )
-      outcomes.push(outcome)
+        const outcome = await executeFixture(
+          fixtureDir,
+          args,
+          db,
+          args.profiles.length > 0 ? profileName : undefined,
+          rep,
+        )
+        outcomes.push(outcome)
+      }
     }
   }
 

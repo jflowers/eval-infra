@@ -1,0 +1,227 @@
+{
+ "toolCalls": [
+  {
+   "sessionID": "root",
+   "depth": 0,
+   "tool": "dispatch_review_runs",
+   "status": "completed",
+   "input": {},
+   "output": "",
+   "metadata": {
+    "status": "ok",
+    "correlation_id": "d908a936-fa8e-4131-8114-e9b0266ded4e",
+    "runs_completed": 8,
+    "runs_failed": 0,
+    "runs_skipped": 4,
+    "findings": [
+     {
+      "severity": "LOW",
+      "category": "injection",
+      "description": "Lookup embeds git's stderr into the returned error with only strings.TrimSpace. git rev-parse --verify echoes the offending argument back in its `fatal: ambiguous argument '%s'` diagnostic without escaping control characters, and refs.Normalize only trims outer whitespace \u2014 it does not reject embedded newlines, CR, or ANSI escape bytes. A ref value containing control characters therefore flows verbatim into an error string that callers log or print, enabling forged log/terminal content (CWE-117-class). The same channel is unbounded: a multi-hundred-KB ref is echoed in full into the error. Mitigating context: the documented untrusted sources (PR branch names, tags) are git refnames, which cannot contain control characters, so exploitation requires a caller passing non-refname garbage \u2014 and the argv path itself is genuinely injection-safe. Non-blocking, but the repo's established ref-argument hardening pattern (learning git-tool-hardening-20261103T213118-jay-flowers) validates ref names upfront precisely because argv form alone is not a complete answer to hostile names.",
+      "root_cause": "No upfront validation of ref bytes (control characters, length) combined with raw, unsanitized git stderr embedded in the returned error; git diagnostics echo the attacker-supplied argument unescaped.",
+      "file": "internal/refs/lookup.go",
+      "line": 35
+     },
+     {
+      "severity": "LOW",
+      "category": "resilience",
+      "description": "cmd.Output() blocks until git exits with no context.Context and no timeout. A wedged git (pathological filesystem under dir, hung mount) blocks Lookup \u2014 and therefore Stamp and any artifact pipeline using it \u2014 indefinitely. Lookup is the first production subprocess call under internal/ (grep for exec.Command finds only this change and its tests), so it establishes the project's subprocess pattern. The operation is a fast local query in practice, and error paths are otherwise fail-closed and well-wrapped, so this is advisory.",
+      "root_cause": "Blocking subprocess execution with no cancellation path (exec.Command instead of exec.CommandContext, no deadline); external-dependency hang propagates to the caller.",
+      "file": "internal/refs/lookup.go",
+      "line": 31
+     },
+     {
+      "severity": "LOW",
+      "category": "provenance-integrity",
+      "description": "Stamp records the commit the ref pointed at at stamp time. A caller that stamps before (or after) building from the same ref can record a commit different from the one actually built, silently mispinning provenance \u2014 the exact failure mode this change exists to eliminate. The doc comment is honest about the semantics and there are no callers yet (verified: no imports of internal/provenance outside the package), so this is advisory, but the protocol that guarantees correctness (resolve once, build from Record.Commit, or verify the ref still resolves to Commit after the build) is stated nowhere.",
+      "root_cause": "Ref mutability: resolution and use are separate steps with no documented or enforced ordering contract between them.",
+      "file": "internal/provenance/provenance.go",
+      "line": 22
+     },
+     {
+      "severity": "LOW",
+      "category": "dependency-documentation",
+      "description": "The change makes --end-of-options (git 2.24, 2019) a hard requirement for all provenance stamping; grep confirms no other code or doc in the repo requires it, so this floor is new. On older git, every Lookup fails with git's 'unknown option' message \u2014 fail-closed, but opaque at adoption time. The floor is recorded in proposal.md and design.md, which archive with the change, while AGENTS.md's Technology Stack \u2014 the canonical runtime-floor list (Podman >= 4.3, DevPod >= 0.5.0, Node floors) \u2014 has no git entry, and internal/doctor performs no git-version check.",
+      "root_cause": "A new hard runtime dependency floor is documented only in per-change artifacts that get archived, not in the durable environment-requirements surfaces (AGENTS.md Technology Stack / doctor checks).",
+      "file": "openspec/changes/ref-lookup/proposal.md",
+      "line": 47
+     },
+     {
+      "severity": "MEDIUM",
+      "category": "spec-format",
+      "description": "Both OpenSpec delta files carry only `## ADDED Requirements` and omit the `## MODIFIED Requirements` and `## REMOVED Requirements` section headings (the same omission is in openspec/changes/ref-lookup/specs/artifact-provenance/spec.md:12). MP-013 (meta-prompt pack) requires a delta to organize its requirements under the three delta section headings, and its clause \"a REMOVED section with no removals MUST say so explicitly\" presupposes that the section is carried even when empty; repo learning spec-authoring-20261105T170124 records the same operating convention with merged precedents (all three headings, REMOVED stating emptiness explicitly). An ADDED-only delta leaves a reviewer unable to distinguish \"nothing modified or removed\" from \"sections forgotten\", which is exactly the ambiguity the explicit-empty rule exists to remove. The fix is mechanical: add the two missing headings, with the REMOVED section stating explicitly that there are no removals (and MODIFIED likewise noting none).",
+      "root_cause": "The deltas were authored to the upstream OpenSpec convention of including only the applicable section, instead of the repo's MP-013 three-section delta shape with an explicit empty-REMOVED statement.",
+      "file": "openspec/changes/ref-lookup/specs/ref-resolution/spec.md",
+      "line": 13
+     },
+     {
+      "severity": "MEDIUM",
+      "category": "process",
+      "description": "Every task in tasks.md remains `- [ ]` although the change ships its completion. Tasks 1.1-2.2 are implemented with passing tests (pre-flight: go vet and go test -race -count=1 green; Gaze: 15 tests, 100% contract coverage), and task 3.1's commands are an exact replication of ci_local.yml's Vet and Test steps, which ran green. MP-019 and AGENTS.md (\"Task bookkeeping: Mark checkboxes [x] immediately on completion\") require flipping each checkbox as soon as its own verification passes, never batching completions. Tasks 3.2 and 3.3 may legitimately stay open until this review and the documentation gate close them; 1.1 through 3.1 must not. The stale state also misleads tooling that derives progress from unchecked boxes (uf.unleash resume detection probes unchecked task checkboxes).",
+      "root_cause": "Checkbox discipline was not applied as tasks completed; the file records the plan's pre-execution state rather than current state, misrepresenting progress to reviewers and to resume-detection tooling.",
+      "file": "openspec/changes/ref-lookup/tasks.md",
+      "line": 3
+     },
+     {
+      "severity": "LOW",
+      "category": "dry",
+      "description": "The change introduces two near-identical temporary-repository helpers with divergent environment hygiene: lookup_test.go's runGit scrubs GIT_* variables through the production gitEnv, while provenance_test.go's newRepo invokes git with the ambient environment. Under an exported GIT_DIR or GIT_WORK_TREE, `git -C <dir> init/commit/rev-parse` honors GIT_DIR over the target directory, so the provenance tests can set up and assert against the wrong repository \u2014 the exact ambient-redirection failure mode RR-FR-004 hardens Lookup against. The duplication sits at two locations (below CS-004's extraction threshold), but the hygiene divergence is introduced by this change and the helpers are close enough to converge.",
+      "root_cause": "The provenance test helper was written without mirroring the environment-scrubbing discipline the same change establishes in internal/refs, so the two new helpers drifted instead of sharing one hardened shape.",
+      "file": "internal/provenance/provenance_test.go",
+      "line": 12
+     },
+     {
+      "severity": "MEDIUM",
+      "category": "test-isolation",
+      "description": "newRepo builds its fixture repositories with exec.Command(\"git\", ...) inheriting the full parent environment (lines 22 and 26), so ambient GIT_* variables redirect the fixture outside t.TempDir(): git resolves GIT_DIR ahead of -C <dir> directory discovery, letting init/commit/rev-parse operate on an external repository. The change's own TestLookup_IgnoresAmbientGitDir (lookup_test.go:108) proves this precedence \u2014 it passes only because production Lookup scrubs GIT_DIR \u2014 and the sibling helper runGit (lookup_test.go:34) scrubs env for exactly this reason, so the two newRepo helpers added in one diff apply different isolation standards. With GIT_DIR exported (git hooks, direnv, CI wrapper scripts), the provenance tests fail inside Stamp with a confusing 'not a git repository' error after fixture setup commits land in the ambient repository. Pre-flight ran green in a clean environment, so this is an unobserved isolation gap, not a current failure.",
+      "root_cause": "The fixture helper was duplicated from internal/refs' hardened version without the GIT_* environment scrubbing that RR-FR-004 identifies as necessary for any dir-based git invocation; exec.Command with a nil Env inherits os.Environ() verbatim.",
+      "file": "internal/provenance/provenance_test.go",
+      "line": 22
+     },
+     {
+      "severity": "LOW",
+      "category": "error-path-coverage",
+      "description": "Lookup's fallback error branch \u2014 taken when git fails without an *exec.ExitError carrying stderr, e.g. git absent from PATH or the process killed \u2014 never executes under test. Gaze reports Lookup at 87.5% line coverage (CRAP 6.1, complexity 6), the only function in the change below full line coverage; this branch is the uncovered share. RR-FR-005 makes 'every Lookup error MUST name the ref' a MUST, but no test locks that contract on this path, so a future refactor could drop the ref from the wrap without failing any test. A cheap test exists: t.Setenv(\"PATH\", <empty temp dir>) makes exec.Command fail with exec.ErrNotFound (not an ExitError, so it exercises exactly line 37); assert the error still contains the quoted ref name.",
+      "root_cause": "The error-path fixtures (unknown ref, hostile names) all produce ExitError with populated stderr; no fixture forces process-start failure or a stderr-less exit, leaving the second error wrap unreachable in the suite.",
+      "file": "internal/refs/lookup.go",
+      "line": 37
+     },
+     {
+      "severity": "LOW",
+      "category": "test-brittleness",
+      "description": "TestLookup_UnknownRefCarriesGitDiagnostic pins git's exact diagnostic fragment \"Needed a single revision\". gitEnv's LC_ALL=C keeps the message locale-stable, but git does not guarantee diagnostic wording across versions, so a future git release can fail this test while the RR-FR-005 contract (the error carries git's diagnostic output) still holds. The ref-name assertion in the same test is robust; only the git-message fragment is version-coupled.",
+      "root_cause": "Verifying 'carries git's message' was implemented by matching a specific historic git string rather than a version-independent property of the diagnostic.",
+      "file": "internal/refs/lookup_test.go",
+      "line": 133
+     },
+     {
+      "severity": "LOW",
+      "category": "fixture-portability",
+      "description": "The test fixtures require git >= 2.28 (init -b main, line 23) and >= 2.29 (--object-format=sha256, line 70), while design.md D2 documents the runtime floor as git 2.24 (--end-of-options). On a git 2.24-2.27 toolchain the production code works but every repository-backed test fails in setup, inverting the recorded floor and making the suite misattribute a toolchain gap to a code defect.",
+      "root_cause": "Fixture construction used convenience flags newer than the documented minimum git version instead of floor-compatible commands (e.g. git init plus git symbolic-ref HEAD refs/heads/main).",
+      "file": "internal/refs/lookup_test.go",
+      "line": 23
+     },
+     {
+      "severity": "LOW",
+      "category": "coverage-accounting",
+      "description": "TestRecord_JSONShape calls only encoding/json over a literal Record, so gaze cannot infer a project-function target; the gaze report lists it as the 1 skipped test, and helper-level targets (gitEnv, parseObjectName, newRepo, runGit) are dropped from multi-target inference \u2014 meaning the rendered 100% average contract coverage excludes those skips. The AP-FR-003 JSON contract is genuinely asserted (exact byte-for-byte output), so this is an accounting/visibility gap rather than a coverage hole, but future readers of the report should know the figure's basis. The gaze reporter's own recommendation is to map this test to an explicit target.",
+      "root_cause": "The JSON-shape test exercises a stdlib function over a struct literal, providing no call edge gaze can map to a project function.",
+      "file": "internal/provenance/provenance_test.go",
+      "line": 60
+     },
+     {
+      "severity": "MEDIUM",
+      "category": "task-bookkeeping",
+      "description": "Tasks 1.1-2.2 are implemented in this same changeset (parseObjectName, gitEnv, refs.Lookup and tests in internal/refs/lookup.go + lookup_test.go; the Stamp signature change and tests in internal/provenance/provenance.go + provenance_test.go), and the task 3.1 command set (go test -race -count=1 ./..., go vet ./...) exits 0 in pre-flight, yet every checkbox in tasks.md remains '- [ ]'. Unchecked boxes are also a resume-detection input: uf_unleash_detect_resume probes unchecked task checkboxes, so a resumed run on this branch derives the implementation as incomplete and re-runs it.",
+      "root_cause": "The tasks.md file was committed in the same changeset as its completed implementation without applying AGENTS.md's task-bookkeeping rule and meta-prompt pack MP-019, which require flipping a checkbox to [x] immediately when the task completes and never batching completions.",
+      "file": "openspec/changes/ref-lookup/tasks.md",
+      "line": 3
+     },
+     {
+      "severity": "LOW",
+      "category": "spec-format",
+      "description": "Both capability deltas (specs/ref-resolution/spec.md and specs/artifact-provenance/spec.md) carry only '## ADDED Requirements'. MP-013 states that a REMOVED section with no removals MUST say so explicitly, and the repo's delta template (openspec/schemas/unbound-force/templates/spec.md) scaffolds all three section headings: ADDED, MODIFIED, and REMOVED. Omitting the empty MODIFIED and REMOVED sections leaves the no-modifications/no-removals fact implicit where the repo's own convention asks for an explicit statement, so the two first deltas in the repo establish a shape that deviates from the scaffolded standard.",
+      "root_cause": "The deltas were written following common OpenSpec community practice (include only the sections that apply) rather than the repo's own delta template and MP-013's explicit-empty-REMOVED clause, which together prescribe carrying all three delta section headings with empty ones marked.",
+      "file": "openspec/changes/ref-lookup/specs/ref-resolution/spec.md",
+      "line": 13
+     },
+     {
+      "severity": "MEDIUM",
+      "category": "test-isolation",
+      "description": "The git-subprocess fixtures isolate identity, locale, and repository location but not git configuration: every spawned `git init/commit/tag` still reads the machine's global and system gitconfig (~/.gitconfig, /etc/gitconfig). On a machine with global `commit.gpgsign=true` or `tag.gpgSign=true` (common in signed-commit workflows), the commit at lookup_test.go:25 and the annotated tag at :26 attempt a signature \u2014 with the synthetic `t@example.invalid` identity and no matching key, gpg fails and runGit's t.Fatalf aborts the test; with a configured signing key, the suite exercises the developer's gpg/ssh agent and can trigger a pinentry prompt mid-test. A global `core.hooksPath` can likewise run foreign pre-commit hooks. The same gap exists in provenance_test.go:20 (commit command). CI runs with clean config, so nothing fails there \u2014 the dependency is machine-dependent external filesystem state, which the test-isolation checklist (and Constitution IV, 'testable in isolation') flags; severity matches the pack's MEDIUM example 'test isolation concern (shared state but no observed failure)'. Recommendation: add `-c commit.gpgsign=false -c tag.gpgsign=false` (optionally `-c core.hooksPath=/dev/null`) to the setup commands in both helpers \u2014 extend the id slice at lookup_test.go:22 and the commit entry in provenance_test.go:20. Per-command `-c` is the workable mechanism because gitEnv strips GIT_CONFIG_GLOBAL/GIT_CONFIG_NOSYSTEM along with all GIT_* variables.",
+      "root_cause": "The helpers pin the git process's identity (-c user.name/user.email), locale (LC_ALL=C), and repo selection (t.TempDir, GIT_* stripped) but never override signing or hooks config keys, and ~/.gitconfig applies to every git invocation regardless of working directory or environment.",
+      "file": "internal/refs/lookup_test.go",
+      "line": 22
+     },
+     {
+      "severity": "LOW",
+      "category": "test-environment",
+      "description": "The suite's effective git floor is higher than the documented one. design.md (D2 and Risks) and proposal.md state 'git 2.24 or later' (the --end-of-options floor), but `git init -b main` in both newRepo helpers requires git >= 2.28 and `git init --object-format=sha256` in TestLookup_SHA256Repository requires git >= 2.29. On git 2.24-2.28 the SHA-256 test dies at setup through runGit's t.Fatalf with a raw git usage error instead of signaling an unsupported environment, which reads as a code defect rather than a toolchain gap. Recommendation: state the actual floor (2.29+) in design.md and proposal.md, or probe for sha256 support and t.Skip with an explicit message.",
+      "root_cause": "The documented runtime floor was derived from the production code path (--end-of-options) without accounting for git features used only by test setup (-b on init, --object-format=sha256).",
+      "file": "internal/refs/lookup_test.go",
+      "line": 70
+     },
+     {
+      "severity": "LOW",
+      "category": "test-coverage",
+      "description": "Two of Lookup's failure paths have no test. design.md D2 relies on `^{commit}` making rev-parse 'refuse non-commits', and RR-FR-001 returns 'the object name of the commit ref points at' \u2014 but no test exercises a ref that resolves to a non-commit object (a lightweight ref pointing at a blob or tree), so dropping the ^{commit} suffix would only be caught indirectly. Gaze reports Lookup at 87.5% line coverage; the other uncovered branch is the non-ExitError path from cmd.Output (git binary missing). Recommendation: `git hash-object -w` a blob, point a ref at it, and assert Lookup errors; for the process-startup failure branch, t.Setenv(\"PATH\", ...) to an empty directory and assert the wrapped error still names the ref.",
+      "root_cause": "The test matrix mirrors the spec's scenario list exactly, and the scenario list omits the non-commit-object and exec-startup failure paths that the design rationale depends on.",
+      "file": "internal/refs/lookup.go",
+      "line": 28
+     },
+     {
+      "severity": "LOW",
+      "category": "test-robustness",
+      "description": "TestLookup_UnknownRefCarriesGitDiagnostic pins git's exact diagnostic wording ('Needed a single revision'). Asserting diagnostic content is contract-correct \u2014 RR-FR-005 requires git's output to be carried, and LC_ALL=C stabilizes the locale \u2014 but the exact English string is a git implementation detail; a future git rewording fails this test spuriously. Consider asserting the stable parts (the %q-quoted ref from our own error wrap, plus non-empty git stderr), or keep the exact pin as a deliberately commented canary. Non-blocking.",
+      "root_cause": "Contract verification by exact substring match on an external tool's message catalog couples the test to one git version's wording.",
+      "file": "internal/refs/lookup_test.go",
+      "line": 133
+     }
+    ]
+   }
+  },
+  {
+   "sessionID": "root",
+   "depth": 0,
+   "tool": "consolidate_dispatch",
+   "status": "completed",
+   "input": {},
+   "output": "{\"correlation_id\": \"d908a936-fa8e-4131-8114-e9b0266ded4e\", \"findings\": [{\"severity\": \"LOW\", \"category\": \"injection\", \"description\": \"Lookup embeds git's stderr into the returned error with only strings.TrimSpace. git rev-parse --verify echoes the offending argument back in its `fatal: ambiguous argument '%s'` diagnostic without escaping control characters, and refs.Normalize only trims outer whitespace \\u2014 it does not reject embedded newlines, CR, or ANSI escape bytes. A ref value containing control characters therefore flows verbatim into an error string that callers log or print, enabling forged log/terminal content (CWE-117-class). The \", \"file\": \"internal/refs/lookup.go\", \"line\": 35, \"truncated\": true}, {\"severity\": \"LOW\", \"category\": \"resilience\", \"description\": \"cmd.Output() blocks until git exits with no context.Context and no timeout. A wedged git (pathological filesystem under dir, hung mount) blocks Lookup \\u2014 and therefore Stamp and any artifact pipeline using it \\u2014 indefinitely. Lookup is the first production subprocess call under internal/ (grep for exec.Command finds only this change and its tests), so it establishes the project's subprocess pattern. The operation is a fast local query in practice, and error paths are otherwise fail-closed and well-wrapped, so\", \"file\": \"internal/refs/lookup.go\", \"line\": 31, \"truncated\": true}, {\"severity\": \"LOW\", \"category\": \"provenance-integrity\", \"description\": \"Stamp records the commit the ref pointed at at stamp time. A caller that stamps before (or after) building from the same ref can record a commit different from the one actually built, silently mispinning provenance \\u2014 the exact failure mode this change exists to eliminate. The doc comment is honest about the semantics and there are no callers yet (verified: no imports of internal/provenance outside the package), so this is advisory, but the protocol that guarantees correctness (resolve once, build from Recor\", \"file\": \"internal/provenance/provenance.go\", \"line\": 22, \"truncated\": true}, {\"severity\": \"LOW\", \"category\": \"dependency-documentation\", \"description\": \"The change makes --end-of-options (git 2.24, 2019) a hard requirement for all provenance stamping; grep confirms no other code or doc in the repo requires it, so this floor is new. On older git, every Lookup fails with git's 'unknown option' message \\u2014 fail-closed, but opaque at adoption time. The floor is recorded in proposal.md and design.md, which archive with the change, while AGENTS.md's Technology Stack \\u2014 the canonical runtime-floor list (Podman >= 4.3, DevPod >= 0.5.0, Node floors) \\u2014 has no git entry,\", \"file\": \"openspec/changes/ref-lookup/proposal.md\", \"line\": 47, \"truncated\": true}, {\"severity\": \"MEDIUM\", \"category\": \"spec-format\", \"description\": \"Both OpenSpec delta files carry only `## ADDED Requirements` and omit the `## MODIFIED Requirements` and `## REMOVED Requirements` section headings (the same omission is in openspec/changes/ref-lookup/specs/artifact-provenance/spec.md:12). MP-013 (meta-prompt pack) requires a delta to organize its requirements under the three delta section headings, and its clause \\\"a REMOVED section with no removals MUST say so explicitly\\\" presupposes that the section is carried even when empty; repo learning spec-authoring\", \"file\": \"openspec/changes/ref-lookup/specs/ref-resolution/spec.md\", \"line\": 13, \"truncated\": true}, {\"severity\": \"MEDIUM\", \"category\": \"process\", \"description\": \"Every task in tasks.md remains `- [ ]` although the change ships its completion. Tasks 1.1-2.2 are implemented with passing tests (pre-flight: go vet and go test -race -count=1 green; Gaze: 15 tests, 100% contract coverage), and task 3.1's commands are an exact replication of ci_local.yml's Vet and Test steps, which ran green. MP-019 and AGENTS.md (\\\"Task bookkeeping: Mark checkboxes [x] immediately on completion\\\") require flipping each checkbox as soon as its own verification passes, never batching completi\", \"file\": \"openspec/changes/ref-lookup/tasks.md\", \"line\": 3, \"truncated\": true}, {\"severity\": \"LOW\", \"category\": \"dry\", \"description\": \"The change introduces two near-identical temporary-repository helpers with divergent environment hygiene: lookup_test.go's runGit scrubs GIT_* variables through the production gitEnv, while provenance_test.go's newRepo invokes git with the ambient environment. Under an exported GIT_DIR or GIT_WORK_TREE, `git -C <dir> init/commit/rev-parse` honors GIT_DIR over the target directory, so the provenance tests can set up and assert against the wrong repository \\u2014 the exact ambient-redirection failure mode RR-FR-00\", \"file\": \"internal/provenance/provenance_test.go\", \"line\": 12, \"truncated\": true}, {\"severity\": \"MEDIUM\", \"category\": \"test-isolation\", \"description\": \"newRepo builds its fixture repositories with exec.Command(\\\"git\\\", ...) inheriting the full parent environment (lines 22 and 26), so ambient GIT_* variables redirect the fixture outside t.TempDir(): git resolves GIT_DIR ahead of -C <dir> directory discovery, letting init/commit/rev-parse operate on an external repository. The change's own TestLookup_IgnoresAmbientGitDir (lookup_test.go:108) proves this precedence \\u2014 it passes only because production Lookup scrubs GIT_DIR \\u2014 and the sibling helper runGit (lookup\", \"file\": \"internal/provenance/provenance_test.go\", \"line\": 22, \"truncated\": true}, {\"severity\": \"LOW\", \"category\": \"error-path-coverage\", \"description\": \"Lookup's fallback error branch \\u2014 taken when git fails without an *exec.ExitError carrying stderr, e.g. git absent from PATH or the process killed \\u2014 never executes under test. Gaze reports Lookup at 87.5% line coverage (CRAP 6.1, complexity 6), the only function in the change below full line coverage; this branch is the uncovered share. RR-FR-005 makes 'every Lookup error MUST name the ref' a MUST, but no test locks that contract on this path, so a future refactor could drop the ref from the wrap without fai\", \"file\": \"internal/refs/lookup.go\", \"line\": 37, \"truncated\": true}, {\"severity\": \"LOW\", \"category\": \"test-brittleness\", \"description\": \"TestLookup_UnknownRefCarriesGitDiagnostic pins git's exact diagnostic fragment \\\"Needed a single revision\\\". gitEnv's LC_ALL=C keeps the message locale-stable, but git does not guarantee diagnostic wording across versions, so a future git release can fail this test while the RR-FR-005 contract (the error carries git's diagnostic output) still holds. The ref-name assertion in the same test is robust; only the git-message fragment is version-coupled.\", \"file\": \"internal/refs/lookup_test.go\", \"line\": 133}, {\"severity\": \"LOW\", \"category\": \"fixture-portability\", \"description\": \"The test fixtures require git >= 2.28 (init -b main, line 23) and >= 2.29 (--object-format=sha256, line 70), while design.md D2 documents the runtime floor as git 2.24 (--end-of-options). On a git 2.24-2.27 toolchain the production code works but every repository-backed test fails in setup, inverting the recorded floor and making the suite misattribute a toolchain gap to a code defect.\", \"file\": \"internal/refs/lookup_test.go\", \"line\": 23}, {\"severity\": \"LOW\", \"category\": \"coverage-accounting\", \"description\": \"TestRecord_JSONShape calls only encoding/json over a literal Record, so gaze cannot infer a project-function target; the gaze report lists it as the 1 skipped test, and helper-level targets (gitEnv, parseObjectName, newRepo, runGit) are dropped from multi-target inference \\u2014 meaning the rendered 100% average contract coverage excludes those skips. The AP-FR-003 JSON contract is genuinely asserted (exact byte-for-byte output), so this is an accounting/visibility gap rather than a coverage hole, but future rea\", \"file\": \"internal/provenance/provenance_test.go\", \"line\": 60, \"truncated\": true}, {\"severity\": \"MEDIUM\", \"category\": \"task-bookkeeping\", \"description\": \"Tasks 1.1-2.2 are implemented in this same changeset (parseObjectName, gitEnv, refs.Lookup and tests in internal/refs/lookup.go + lookup_test.go; the Stamp signature change and tests in internal/provenance/provenance.go + provenance_test.go), and the task 3.1 command set (go test -race -count=1 ./..., go vet ./...) exits 0 in pre-flight, yet every checkbox in tasks.md remains '- [ ]'. Unchecked boxes are also a resume-detection input: uf_unleash_detect_resume probes unchecked task checkboxes, so a resumed r\", \"file\": \"openspec/changes/ref-lookup/tasks.md\", \"line\": 3, \"truncated\": true}, {\"severity\": \"LOW\", \"category\": \"spec-format\", \"description\": \"Both capability deltas (specs/ref-resolution/spec.md and specs/artifact-provenance/spec.md) carry only '## ADDED Requirements'. MP-013 states that a REMOVED section with no removals MUST say so explicitly, and the repo's delta template (openspec/schemas/unbound-force/templates/spec.md) scaffolds all three section headings: ADDED, MODIFIED, and REMOVED. Omitting the empty MODIFIED and REMOVED sections leaves the no-modifications/no-removals fact implicit where the repo's own convention asks for an explicit s\", \"file\": \"openspec/changes/ref-lookup/specs/ref-resolution/spec.md\", \"line\": 13, \"truncated\": true}, {\"severity\": \"MEDIUM\", \"category\": \"test-isolation\", \"description\": \"The git-subprocess fixtures isolate identity, locale, and repository location but not git configuration: every spawned `git init/commit/tag` still reads the machine's global and system gitconfig (~/.gitconfig, /etc/gitconfig). On a machine with global `commit.gpgsign=true` or `tag.gpgSign=true` (common in signed-commit workflows), the commit at lookup_test.go:25 and the annotated tag at :26 attempt a signature \\u2014 with the synthetic `t@example.invalid` identity and no matching key, gpg fails and runGit's t.Fa\", \"file\": \"internal/refs/lookup_test.go\", \"line\": 22, \"truncated\": true}], \"findings_truncated\": true}",
+   "metadata": null
+  },
+  {
+   "sessionID": "root",
+   "depth": 0,
+   "tool": "consolidate_dispatch",
+   "status": "completed",
+   "input": {},
+   "output": "{\"correlation_id\": \"d908a936-fa8e-4131-8114-e9b0266ded4e\", \"operation_verdict\": \"APPROVE WITH ADVISORIES\"}",
+   "metadata": null
+  }
+ ],
+ "text": "",
+ "sessionCount": 10,
+ "usage": {
+  "input_tokens": 751773,
+  "output_tokens": 39267,
+  "reasoning_tokens": 203902,
+  "cache_read_tokens": 7256576,
+  "cache_creation_tokens": 0,
+  "cost_usd": 0,
+  "turns": 73,
+  "tool_calls_count": 63
+ },
+ "sessions": [
+  {
+   "sessionID": "s0",
+   "depth": 0,
+   "agent": "autonomy",
+   "model": "",
+   "turns": 0,
+   "input_tokens": 0,
+   "output_tokens": 0,
+   "reasoning_tokens": 0,
+   "cache_read_tokens": 0,
+   "last_finish": "",
+   "text_chars": 0,
+   "started": 1796084848766,
+   "finished": 1796086945444
+  },
+  {
+   "sessionID": "s1",
+   "depth": 1,
+   "agent": "divisor-gaze-testing",
+   "model": "",
+   "turns": 0,
+   "input_tokens": 0,
+   "output_tokens": 0,
+   "reasoning_tokens": 0,
+   "cache_read_tokens": 0,
+   "last_finish": "",
+   "text_chars": 0,
+   "started": 1796086203116,
+   "finished": 1796086695518
+  }
+ ]
+}
