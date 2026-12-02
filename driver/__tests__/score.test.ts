@@ -173,3 +173,29 @@ describe("main exit codes", () => {
     expect(() => loadKeysFrom(dir)).toThrow("has two answer keys")
   })
 })
+
+/**
+ * Field names of a produced object against a schema: every key must be
+ * declared where the schema closes the object, and every required key
+ * present. A structural check only: values are not validated.
+ */
+function schemaFieldProblems(value: unknown, schema: any, at = "$"): string[] {
+  if (Array.isArray(value)) return schema?.items ? value.flatMap((v, i) => schemaFieldProblems(v, schema.items, `${at}[${i}]`)) : []
+  if (typeof value !== "object" || value === null || !schema?.properties) return []
+  const out: string[] = []
+  for (const k of schema.required ?? []) if (!(k in value)) out.push(`${at}.${k}: required`)
+  for (const [k, v] of Object.entries(value)) {
+    if (k in schema.properties) out.push(...schemaFieldProblems(v, schema.properties[k], `${at}.${k}`))
+    else if (schema.additionalProperties === false) out.push(`${at}.${k}: not in schema`)
+  }
+  return out
+}
+
+test("scores.json matches the score-report schema's fields", () => {
+  const out = tmp()
+  score(parseScoreArgs(["--in", join(golden, "recall-1"), "--import-legacy", "--fixtures", join(golden, "keys"), "--out", out]), "f".repeat(40))
+  const report = JSON.parse(readFileSync(join(out, "scores.json"), "utf-8"))
+  const schema = JSON.parse(readFileSync(join(import.meta.dir, "..", "schemas", "score-report.schema.json"), "utf-8"))
+  expect(schemaFieldProblems(report, schema)).toEqual([])
+  expect(schemaFieldProblems({ ...report, extra: 1 }, schema)).toEqual(["$.extra: not in schema"])
+})
