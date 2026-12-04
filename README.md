@@ -88,7 +88,7 @@ permissions: {}
 
 jobs:
   eval:
-    uses: unbound-force/eval-infra/.github/workflows/reusable_opencode_eval.yml@main
+    uses: unbound-force/eval-infra/.github/workflows/reusable_opencode_eval.yml@4e68a2f110644949f5f16841d18a02a38f9bf2c6 # pinned — update deliberately
     permissions:
       contents: read
       id-token: write # Google Cloud sign-in
@@ -104,6 +104,17 @@ jobs:
 The workflow posts the summary as a comment on the pull request, uploads
 `runs.db` and the summary as the `eval-results` artifact, and returns `status`,
 `composite-score`, `total-cost` and `total-tokens` as outputs.
+
+The `uses:` ref is pinned to a full commit SHA on purpose: this job mints an
+OIDC token and posts PR comments, so you should know exactly which workflow
+version you are running. To pick up changes, re-resolve `main`
+(`git ls-remote https://github.com/unbound-force/eval-infra.git main`) and
+review the diff before moving the pin.
+
+Pinning `uses:` does not yet pin the whole run: for callers outside this
+repository the workflow checks the driver and profiles out of `eval-infra`'s
+default branch, so driver changes still arrive between runs. An input to pin
+that checkout is tracked as follow-up work.
 
 | Input              | Default                                           | What it sets                                                        |
 | ------------------ | ------------------------------------------------- | ------------------------------------------------------------------- |
