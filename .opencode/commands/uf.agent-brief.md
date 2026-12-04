@@ -3,8 +3,7 @@ description: >
   Create, validate, and improve AGENTS.md -- the project briefing
   for AI coding agents. Auto-detects mode: creates from scratch
   when no AGENTS.md exists, audits and suggests improvements when
-  one is present. Also ensures cross-tool bridge files (CLAUDE.md,
-  .cursorrules) are properly configured.
+  one is present.
 ---
 <!-- scaffolded by uf vdev -->
 
@@ -206,12 +205,18 @@ Insert this verbatim:
 ```markdown
 ## Specification Workflow
 
-All non-trivial changes MUST be preceded by a spec workflow.
+Every change follows a workflow tier chosen for that change's
+scope and risk — no single tier is mandatory. `/uf.unleash`
+picks the tier automatically through the `tier-routing` skill
+when a change starts on `main` or an unrecognized branch (a
+tier-named branch missing its artifacts stops instead); agents
+working by hand apply the same rubric.
 
 | Tier | Tool | When | Artifacts |
 |------|------|------|-----------|
 | Strategic | Speckit | >= 3 stories, cross-repo | `specs/NNN-*/` |
 | Tactical | OpenSpec | < 3 stories, single-repo | `openspec/changes/*/` |
+| Quick | `/uf.unleash` routing | trivial fixes, chores, docs | `quick/<name>` branch |
 
 Pipeline: `constitution → specify → clarify → plan → tasks →
 analyze → checklist → implement`
@@ -221,19 +226,21 @@ before tasks. Tasks before implementation. Spec artifacts MUST
 be committed/pushed before implementation begins.
 
 **Branches**: Speckit: `NNN-<name>`. OpenSpec: `opsx/<name>`.
+Quick: `quick/<name>` (no spec artifacts, full quality gates).
 
 **Task bookkeeping**: Mark checkboxes `[x]` immediately on
 completion. `[P]` marks parallel-eligible tasks.
 
-**When in doubt**: Start with OpenSpec. Escalate to Speckit if
-scope grows beyond 3 stories or crosses repo boundaries.
+**When in doubt**: Choose the heavier of two adjacent tiers.
+Escalate OpenSpec to Speckit if scope grows beyond 3 stories or
+crosses repo boundaries.
 
-**What requires a spec**: New features, refactoring that changes
-signatures, test additions across multiple functions, agent
-changes, CI changes, data model changes.
+**Risk floors** (escalate only): security-sensitive code,
+authentication/authorization flows, data-loss paths, or a
+public API break MUST use OpenSpec at minimum — never Quick.
 
-**Exempt**: Constitution amendments, typo fixes, emergency
-hotfixes (retroactively documented).
+**Quality gates apply to every tier**: Quick skips spec
+artifacts, not review — CI and code review still gate merge.
 ```
 
 #### Section 8: Knowledge Retrieval (verbatim template, conditional)
@@ -315,7 +322,7 @@ by the Scribe and `update-agent-context.sh`.
    suggest changes first."
 3. On confirmation, write the file to `AGENTS.md` at repo root.
 4. If CHANGELOG.md was created, mention it in the summary.
-5. Proceed to Step 5 (Bridge Files).
+5. Proceed to Step 5 (Summary Report).
 
 ### Step 4: Audit Mode
 
@@ -437,8 +444,7 @@ Structure sections, or "No staleness detected."]
 | Conditional sections | N/N | ✅/⚠ |
 | Build code blocks | N | ✅/⚠ |
 | Governance rules | N/8 | ✅/⚠ |
-| Bridge: CLAUDE.md | present/missing | ✅/⚠ |
-| Bridge: .cursorrules | present/missing | ✅/⚠ |
+
 
 ### Improvement Suggestions
 
@@ -458,39 +464,7 @@ If improvements were suggested:
    - Do NOT modify existing project-specific sections
 3. After applying, re-run the audit to show updated score.
 
-### Step 5: Bridge File Verification
-
-After creating or improving AGENTS.md, verify cross-tool bridge
-files exist. Bridge file creation is owned by `uf init`
-(`ensureCLAUDEmd()` and `ensureCursorrules()`). This command
-only checks their status and suggests running `uf init` if
-they are missing or misconfigured.
-
-**CLAUDE.md**:
-1. Check if CLAUDE.md exists at repo root.
-2. If it exists, check if it contains `@AGENTS.md`.
-3. If missing or lacking the import:
-   - Report: `"⚠ CLAUDE.md: missing or does not import AGENTS.md"`
-   - Suggest: `"Run: uf init to create bridge files"`
-4. If already configured:
-   - Report: `"⊘ CLAUDE.md: already imports AGENTS.md"`
-
-**.cursorrules**:
-1. Check if .cursorrules exists at repo root.
-2. If it exists, check if it references AGENTS.md.
-3. If missing or lacking the reference:
-   - Report: `"⚠ .cursorrules: missing or does not reference AGENTS.md"`
-   - Suggest: `"Run: uf init to create bridge files"`
-4. If already configured:
-   - Report: `"⊘ .cursorrules: already references AGENTS.md"`
-
-**Note**: `uf init` is the canonical owner of bridge file
-creation. It generates CLAUDE.md with `@AGENTS.md` plus
-convention pack `@` imports, and .cursorrules with AGENTS.md
-reading instructions. Do NOT create bridge files with a
-different marker -- defer to `uf init`.
-
-### Step 6: Summary Report
+### Step 5: Summary Report
 
 Display a final summary:
 
@@ -501,7 +475,6 @@ Display a final summary:
 ### Created
   ✅ AGENTS.md: generated (N lines)
   ✅ CHANGELOG.md: created (if newly created)
-  [bridge file statuses]
 
 ### Next Steps
   Review the Architecture section and add project-specific
@@ -522,9 +495,8 @@ Display a final summary:
 
 ## Guardrails
 
-- **NEVER modify files outside AGENTS.md, CLAUDE.md,
-  .cursorrules, and CHANGELOG.md** -- this command manages
-  agent context files only.
+- **NEVER modify files outside AGENTS.md and CHANGELOG.md**
+  -- this command manages agent context files only.
 - **NEVER modify CHANGELOG.md content beyond initial
   creation** -- only create the file with a `# Changelog`
   heading if it does not exist. Do not add, edit, or remove
